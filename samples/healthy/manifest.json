@@ -1,0 +1,21 @@
+{
+  "format": "capacityscope.run-archive",
+  "version": 1,
+  "prefix": {
+    "seq": 4,
+    "digest": "e989bd6ae57f207d63d5c1cebe28781bf16e5587bdf50ec49b09db9d97c9c018"
+  },
+  "journal": {
+    "name": "history.v1.jsonl",
+    "size": 7426,
+    "digest": "d5a7d0249025e76401f80b312e318a0aaa1c78eb568b1b804e6a66efaa9b88b6"
+  },
+  "blocks": [
+    {
+      "name": "72c8365e2737529c974ee3fbef3ae63da114cef896f5db795e9fb66c162fde33.ndjson.gz",
+      "size": 535,
+      "digest": "72c8365e2737529c974ee3fbef3ae63da114cef896f5db795e9fb66c162fde33"
+    }
+  ],
+  "fingerprint": "0cc3b00f3123a0da94433e009ff7246637e2c2aab568a399fe80c3d294245b8c"
+}

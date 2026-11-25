@@ -1,0 +1,19 @@
+{
+  "name": "capacityscope",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "start": "node dist/cli.js",
+    "demo": "node scripts/demo.mjs",
+    "sample": "node scripts/demo.mjs --write-sample",
+    "bench": "node scripts/bench.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.8.3",
+    "@types/node": "22.15.3"
+  }
+}

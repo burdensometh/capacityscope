@@ -1,0 +1,41 @@
+{
+  "format": "capacityscope.run-archive",
+  "version": 1,
+  "prefix": {
+    "seq": 23,
+    "digest": "548f0f298ffbf6f113977d3bc9bfba7ac0fe6c51eab121fcbd63c1c1a7edf043"
+  },
+  "journal": {
+    "name": "history.v1.jsonl",
+    "size": 41556,
+    "digest": "cd35bd7cc560f5f1e59adc1ed44ff0d811d4fabcda6dbdbaa6137d1b25e87eaa"
+  },
+  "blocks": [
+    {
+      "name": "073d3d3d592449c6d10347b694894138065f3f82ad25b7c304b023bc5f8cabd6.ndjson.gz",
+      "size": 537,
+      "digest": "073d3d3d592449c6d10347b694894138065f3f82ad25b7c304b023bc5f8cabd6"
+    },
+    {
+      "name": "72c8365e2737529c974ee3fbef3ae63da114cef896f5db795e9fb66c162fde33.ndjson.gz",
+      "size": 535,
+      "digest": "72c8365e2737529c974ee3fbef3ae63da114cef896f5db795e9fb66c162fde33"
+    },
+    {
+      "name": "9b361490d02d42343c204ac5fbb5b94f8bc4aab3c2ea538960d3102499ee4fbc.ndjson.gz",
+      "size": 542,
+      "digest": "9b361490d02d42343c204ac5fbb5b94f8bc4aab3c2ea538960d3102499ee4fbc"
+    },
+    {
+      "name": "a0d1fc88c6f3b45a4a0c10b14755457f1f34f262f18ce67d362f88dbe0ecfe16.ndjson.gz",
+      "size": 536,
+      "digest": "a0d1fc88c6f3b45a4a0c10b14755457f1f34f262f18ce67d362f88dbe0ecfe16"
+    },
+    {
+      "name": "c243ba2cedbb8b04d668a12a1ce747af96a609a7657f003fb9e74cb70e703853.ndjson.gz",
+      "size": 471,
+      "digest": "c243ba2cedbb8b04d668a12a1ce747af96a609a7657f003fb9e74cb70e703853"
+    }
+  ],
+  "fingerprint": "e6dbac3ac4a9190e6c0e142a59f9e43e4128e06027f1d9794252be1efa4e65d1"
+}

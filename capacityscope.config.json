@@ -1,0 +1,6 @@
+{
+  "data": "var/controller",
+  "fixtures": "var/fixtures",
+  "port": 8680,
+  "reconcile": true
+}
