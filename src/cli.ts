@@ -8,7 +8,7 @@ import { InputError, ensure, fields, identifier, integer, object, text, message 
 import { exportV1Run, importV1Run, verifyArchive } from './store/archive.js';
 import { recoverWriter } from './store/journal.js';
 import { runView } from './store/projection.js';
-import { journalPath, openRun } from './store/repository.js';
+import { journalPath, openRun, readStageBounds } from './store/repository.js';
 import { graphRevision } from './topology/model.js';
 
 const help = [
@@ -16,6 +16,7 @@ const help = [
   'capacityscope graph-add --input graph.json [--config path]',
   'capacityscope history --id run [--through seq] [--config path]',
   'capacityscope evidence --id run [--stage stage] [--config path]',
+  'capacityscope bounds --id run --stage stage [--config path]',
   'capacityscope actions --id drill [--config path]',
   'capacityscope export-v1 --output directory [--through seq] [--config path]',
   'capacityscope verify-v1 --input directory',
@@ -155,6 +156,14 @@ async function run(command: string | undefined, options: string[]): Promise<void
       const { projection } = await openRun(settings.data);
       const current = projection.selected(id);
       out(stage === undefined ? runEvidence(current) : stageEvidence(current, identifier(stage, 'stage')));
+      return;
+    }
+    case 'bounds': {
+      const id = identifier(args.need('--id'), 'run');
+      const stage = identifier(args.need('--stage'), 'stage');
+      const through = args.seq();
+      args.done();
+      out(await readStageBounds(settings.data, id, stage, through));
       return;
     }
     case 'actions': {

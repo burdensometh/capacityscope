@@ -38,6 +38,7 @@ Graph registration, estimates and runs use `application/json`. The v1 sample jou
 | GET `/v1/{drills\|load-runs}/{id}/evidence` | Read stage summaries and comparable traffic deltas. |
 | GET `/v1/{drills\|load-runs}/{id}/stages/{stage}/samples` | Read sealed rows by ordinal, with `after`, `limit`, `outcome` and `service` filters. |
 | GET `/v1/{drills\|load-runs}/{id}/stages/{stage}/workers` | Read independent live counters for the matching fixture generation and reconcile them with the stage summary. The live counters are bounded and can age out. |
+| GET `/v1/{drills\|load-runs}/{id}/stages/{stage}/bounds` | Read the provable per-dependency work interval for a sealed stage (see below). |
 | GET `/v1/drills/{id}/actions`, `/proof`, `/checkpoint` | Read actual apply/revert receipts, the sealed new-traffic proof, or the current resumption checkpoint. |
 | GET `/v1/timeline/{id}` | List committed run events, including evidence digests. Supports `through`, `after` and `limit`. |
 | GET `/v1/archive-coverage` | Read referenced, unattached and missing blocks relative to the committed prefix. |
@@ -47,6 +48,19 @@ Graph registration, estimates and runs use `application/json`. The v1 sample jou
 The graph includes both primary and alternate paths when checking for cycles. Traceable coefficient strings represent exact decimal fractions. For a mixed entrance, the estimator propagates each request class along the DAG and sums paths into their destination. The effective per-dependency call capacity is the sum of each available worker's work-unit rate divided by its work cost. A dependency's input limit is its effective capacity divided by its expected visits per offered request. Ties are reported without rounding. The capacity plan assumes the alternate route is used when all primary supply is unavailable. Saturation and failed calls can also lead to actual retries or alternate visits under load, and those are explicitly counted in the measured trace.
 
 The stage runner accounts separately for scheduled requests, launched requests, attempts, actual worker visits, drops and terminal outcomes. Unsent work is recorded when concurrency is exhausted or the monotonic pacing deadline passes. The drain barrier finishes in-flight attempts before the next phase. Live worker counters can observe traffic whose response never reached the controller. A drill results in one of a verified degradation, restored-after-abort, or an inconclusive degradation with confirmed restoration. An unresolved effect or incomplete recovery remains blocked.
+
+### Bounded work under lost responses
+
+A worker finishes its handler even when the controller's per-attempt timeout fires before the response arrives, so some work is real but absent from the response trace. The `/bounds` view brackets that work per dependency instead of dropping or double-counting it:
+
+- **Lower bound** is confirmed occupancy: units in the response trace plus any aligned live-counter surplus. A counter covering traced work contributes only what it observed beyond the trace, so an attempt that both replied and was counted is included once.
+- **Upper bound** adds what a vanished response could still hide. Every attempt whose final response was lost (a timeout, abort, or child call to an unreachable peer) can add up to the plan's path ceiling for that dependency — the per-edge coefficient and per-service fanout propagated along the DAG, saturating far above any real value. Confirmed counter surplus is a subset of that ceiling, so the two are joined with `max`, not summed.
+- **Alignment.** A counter row that cannot be reconciled with the trace — a different boot generation or an unknown instance — marks the dependency `unaligned` and its whole interval is excluded from direction claims. Rotation to a new generation is the common case.
+- **Exactness.** When no attempt was unresolved, no counter surplus exists and every source aligns, the interval collapses and reproduces the original exact trace result. `complete: false` (an aborted or expired stage) keeps the interval inexact.
+
+The two-stage `/compare` response keeps the original exact trace delta in `units` and adds `bounds`, giving per-dependency `lower`/`upper` difference bands. A direction (`increase`, `decrease`, `unchanged`) is stated only when the whole band lies on one side of zero; overlapping bands yield `indeterminate`, and a source mismatch yields `unaligned`. Fully covered stages still report the original exact delta.
+
+`capacityscope bounds --id run --stage stage` reads trace-only bounds from a committed prefix without live fixtures; the HTTP route additionally reconciles aligned live counters.
 
 Fixture controls compare exact instance generation, action owner and pre-image. A local controller restart reads the worker's durable receipt before deciding whether to undo an action. A worker rotation starts a new generation and cannot authenticate old live counters. During an active drill, the effect time budget uses a monotonic clock. Recovery always resolves pending effects before sealing the new proof, including after restart. The latest pre-effect estimate and minimum protected throughput gate the local fault action.
 

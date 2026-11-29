@@ -7,6 +7,8 @@ import { FixtureFleet, stopFleet } from '../fixture/setup.js';
 import { reportFleet } from '../fixture/inspection.js';
 import { rotateDomain } from '../fixture/rotation.js';
 import { compareCounters } from '../evidence/counter-audit.js';
+import { compareBounds, stageBounds } from '../evidence/bounds.js';
+import type { StageBounds } from '../evidence/bounds.js';
 import { absent, canonical, conflict, ensure, message, Serial } from '../inputs.js';
 import type { LoadPlan } from '../load/model.js';
 import { latestEvidence, runView, stageOf } from '../store/projection.js';
@@ -104,6 +106,54 @@ export class Controller {
     }
     const counters = await fleet.counters(id, stage);
     return { ...counters, audit: compareCounters(record.evidence, counters.rows) };
+  }
+
+  /**
+   * Provable per-dependency work interval for a sealed stage.  When the fixture
+   * fleet is reachable its live counters reconcile the low side; otherwise the
+   * bound is trace-only.  Counter rows from another boot generation surface as
+   * `unaligned` rather than being folded in.  For a committed historical prefix
+   * use `readStageBounds`, which never touches live fixtures.
+   */
+  async stageBounds(id: string, stage: string): Promise<StageBounds> {
+    const run = this.records.projection.selected(id);
+    const record = stageOf(run, stage);
+    if (!record.ref) {
+      absent('stage samples are not sealed');
+    }
+    const topology = this.records.projection.topology(run);
+    const block = await this.records.blocks.read(record.ref);
+    let counters = null as Awaited<ReturnType<FixtureFleet['counters']>>['rows'] | null;
+    try {
+      const fleet = await this.fleet(topology);
+      counters = (await fleet.counters(id, stage)).rows;
+    } catch {
+      counters = null;
+    }
+    return stageBounds(topology, record.plan, block, counters);
+  }
+
+  async stageComparison(id: string, before: string, after: string) {
+    const run = this.records.projection.selected(id);
+    const a = stageOf(run, before);
+    const b = stageOf(run, after);
+    ensure(a.openedSeq < b.openedSeq && a.ref && b.ref, 'comparison requires two sealed stages in time order');
+    const topology = this.records.projection.topology(run);
+    const [blockA, blockB] = await Promise.all([this.records.blocks.read(a.ref), this.records.blocks.read(b.ref)]);
+    let countersA = null as Awaited<ReturnType<FixtureFleet['counters']>>['rows'] | null;
+    let countersB = countersA;
+    try {
+      const fleet = await this.fleet(topology);
+      countersA = (await fleet.counters(id, before)).rows;
+      countersB = (await fleet.counters(id, after)).rows;
+    } catch {
+      countersA = null;
+      countersB = null;
+    }
+    return compareBounds(
+      stageBounds(topology, a.plan, blockA, countersA),
+      stageBounds(topology, b.plan, blockB, countersB),
+    );
   }
 
   provision(id: string, revision: number) {

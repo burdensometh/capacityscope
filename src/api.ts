@@ -243,16 +243,21 @@ class Api {
         allowed(filters, ['before', 'after']);
         const before = identifier(filters.get('before'), 'before stage');
         const after = identifier(filters.get('after'), 'after stage');
-        return {
-          ...evidenceCheck(stageEvidence(live, before), stageEvidence(live, after)),
-          alignment: compareStages(live, before, after),
-        };
+        const [row, bounds] = await Promise.all([
+          evidenceCheck(stageEvidence(live, before), stageEvidence(live, after)),
+          this.controller.stageComparison(id, before, after),
+        ]);
+        return { ...row, alignment: compareStages(live, before, after), bounds };
       }
     }
     if (resource === 'stages' && key && parts.length === 2) {
       allowed(filters, []);
       const evidence = stageEvidence(live, key);
       return { evidence, attribution: attribute(evidence) };
+    }
+    if (resource === 'stages' && key && action === 'bounds' && parts.length === 3) {
+      allowed(filters, []);
+      return this.controller.stageBounds(id, identifier(key, 'stage'));
     }
     if (resource === 'stages' && key && action === 'workers' && parts.length === 3) {
       allowed(filters, []);

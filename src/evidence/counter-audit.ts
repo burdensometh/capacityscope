@@ -9,7 +9,7 @@ interface Delta {
   measuredUnits: number | null;
   expectedCalls: number;
   receivedCalls: number | null;
-  result: 'matched' | 'no-live-counter' | 'observed-more' | 'evidence-more';
+  result: 'matched' | 'no-live-counter' | 'observed-more' | 'evidence-more' | 'unaligned';
 }
 
 export function compareCounters(report: EvidenceBundle | null, observed: WorkCounts[]) {
@@ -17,6 +17,7 @@ export function compareCounters(report: EvidenceBundle | null, observed: WorkCou
     return { sealed: false as const, matches: null, discrepancies: [] };
   }
   const live = new Map(observed.map(row => [key(row.instance, row.generation), row]));
+  const liveInstances = new Set(observed.map(row => row.instance));
   const result: Delta[] = [];
   for (const dependency of report.dependencies) {
     for (const row of dependency.annotated) {
@@ -30,7 +31,9 @@ export function compareCounters(report: EvidenceBundle | null, observed: WorkCou
         result: 'matched',
       };
       if (!current) {
-        delta.result = 'no-live-counter';
+        // The instance is only counted under a different boot generation, so
+        // the response trace and the live counter cannot be reconciled.
+        delta.result = liveInstances.has(row.instance) ? 'unaligned' : 'no-live-counter';
       } else if (current.units < row.workUnits || current.ingress < row.calls) {
         delta.result = 'evidence-more';
       } else if (current.units > row.workUnits || current.ingress > row.calls) {

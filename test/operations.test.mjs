@@ -113,6 +113,64 @@ test('blocked degraded evidence does not replace a successful recovery proof',as
   assert.equal(proof.receipts[0].readBack.rate,80);
 });
 
+test('stage bounds report exact work when every response returns, and prove deltas', async t=>{
+  const f=await setup(t);
+  const call=await makeApi(t,f.controller);
+  await call('load-runs',load('steady'),202);
+  await f.controller.awaitSettled('steady');
+  const evidence=await call('load-runs/steady/evidence');
+  const stage=evidence.stages[0];
+  const bounds=await call('load-runs/steady/stages/'+stage.stage+'/bounds');
+  assert.equal(bounds.exact,true);
+  assert.equal(bounds.aligned,true);
+  assert.equal(bounds.upper,bounds.lower);
+  const cache=bounds.dependencies.find(row=>row.service==='cache');
+  assert.equal(cache.lower,6);
+  assert.equal(cache.upper,6);
+  // Workers endpoint still reports a clean audit.
+  const workers=await call('load-runs/steady/stages/'+stage.stage+'/workers');
+  assert.equal(workers.audit.discrepancies.length,0);
+});
+
+test('two-stage comparison carries interval bounds alongside the exact trace delta',async t=>{
+  const f=await setup(t);
+  const call=await makeApi(t,f.controller);
+  await call('drills',drill(),202);
+  await f.controller.awaitSettled('loss');
+  const e=await call('drills/loss/evidence');
+  const before=e.stages.find(x=>x.phase==='baseline');
+  const during=e.stages.find(x=>x.phase==='degraded');
+  const compare=await call('drills/loss/compare?before='+before.stage+'&after='+during.stage);
+  assert.ok(compare.bounds);
+  assert.equal(compare.bounds.aligned,true);
+  const cheap=compare.bounds.dependencies.find(row=>row.service==='cheap');
+  // The degraded stage adds fallback work at cheap: bounded growth is provable.
+  assert.ok(cheap.lower>0);
+  assert.equal(cheap.direction,'increase');
+  assert.ok(cheap.units<=cheap.upper);
+});
+
+test('a lost response raises the upper bound while counters reconcile the low side',async t=>{
+  const f=await setup(t);
+  const call=await makeApi(t,f.controller);
+  await call('load-runs',load('lossy',{recipe:options({timeoutMs:20})}),202);
+  await f.controller.awaitSettled('lossy');
+  const evidence=await call('load-runs/lossy/evidence');
+  const stage=evidence.stages[0];
+  const bounds=await call('load-runs/lossy/stages/'+stage.stage+'/bounds');
+  // Whatever the timer produced, every interval must be well-formed.
+  assert.ok(bounds.upper>=bounds.lower);
+  for (const row of bounds.dependencies) {
+    assert.ok(row.upper>=row.lower);
+    assert.ok(row.lower>=row.traced);
+    assert.equal(row.unknown,row.upper-row.lower);
+  }
+  if (bounds.unresolvedAttempts>0) {
+    assert.equal(bounds.exact,false);
+    assert.ok(bounds.upper>bounds.lower);
+  }
+});
+
 test('idle rotation changes the real worker generation and preserves the sealed archive',async t=>{
   const f=await setup(t);
   const call=await makeApi(t,f.controller);

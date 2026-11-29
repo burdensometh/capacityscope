@@ -4,12 +4,13 @@ import type { Boundary, Clock } from '../clock.js';
 import type { Event } from './event.js';
 import { Journal, readJournal } from './journal.js';
 import { BlockStore } from './blocks.js';
-import { Projection } from './projection.js';
+import { Projection, stageOf } from './projection.js';
 import type { SampleBlock, StagePlan } from '../load/model.js';
 import type { Envelope } from '../capacity/envelope.js';
 import type { Topology } from '../topology/graph.js';
 import { publishEvidence } from '../evidence/report.js';
-import { ensure } from '../inputs.js';
+import { stageBounds } from '../evidence/bounds.js';
+import { absent, ensure } from '../inputs.js';
 
 export function journalPath(root: string): string {
   return join(root, 'history.v1.jsonl');
@@ -63,4 +64,21 @@ export async function openRun(root: string, seq?: number) {
 export async function readEvidenceAt(root: string, run: string, seq: number) {
   const { projection, prefix } = await openRun(root, seq);
   return { prefix, run: projection.selected(run) };
+}
+
+/**
+ * Trace-only stage bounds from a committed prefix, with no live fixture access.
+ * Use this offline (imported archives, historical prefixes); the controller
+ * version additionally reconciles aligned live counters.
+ */
+export async function readStageBounds(root: string, run: string, stage: string, seq?: number) {
+  const { projection, blocks } = await openRun(root, seq);
+  const selected = projection.selected(run);
+  const record = stageOf(selected, stage);
+  if (!record.ref) {
+    absent('stage samples are not sealed');
+  }
+  const topology = projection.topology(selected);
+  const block = await blocks.read(record.ref);
+  return stageBounds(topology, record.plan, block);
 }
