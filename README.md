@@ -31,7 +31,7 @@ Graph registration, estimates and runs use `application/json`. The v1 sample jou
 | POST `/v1/admin/fixture-rotate` | Replace one idle domain process and refresh the routing registry. Body adds `domain` to the graph identity. |
 | POST `/v1/admin/fixture-down` | Stop the idle registered workers for a graph revision. |
 | POST `/v1/load-runs` | Start a load run from an `id`, graph/revision and a `recipe` of entry shares, rate rungs, concurrency, attempt timeout and retry cap. |
-| POST `/v1/drills` | Prepare and start a drill. Include the load recipe, selected `domains`, `reductionPpm`, `minRate`, `minSuccessPpm` and `ttlMs`. |
+| POST `/v1/drills` | Prepare and start a drill. Include the load recipe, selected `domains`, `minSuccessPpm`, `ttlMs`, and ordered `tiers` of `{reductionPpm, minRate}`. A single `reductionPpm`/`minRate` pair is accepted as a one-tier list. |
 | POST `/v1/drills/{id}/abort` | Submit `{}` to stop making effects and reconcile the run. |
 | POST `/v1/admin/reconcile` | Submit a pending run `id` or `{}` to resume the oldest pending run. |
 | GET `/v1/{drills\|load-runs}/{id}` | Poll the run. Optional `through` selects a committed sequence number. |
@@ -39,6 +39,7 @@ Graph registration, estimates and runs use `application/json`. The v1 sample jou
 | GET `/v1/{drills\|load-runs}/{id}/stages/{stage}/samples` | Read sealed rows by ordinal, with `after`, `limit`, `outcome` and `service` filters. |
 | GET `/v1/{drills\|load-runs}/{id}/stages/{stage}/workers` | Read independent live counters for the matching fixture generation and reconcile them with the stage summary. The live counters are bounded and can age out. |
 | GET `/v1/drills/{id}/actions`, `/proof`, `/checkpoint` | Read actual apply/revert receipts, the sealed new-traffic proof, or the current resumption checkpoint. |
+| GET `/v1/drills/{id}/preflight` | Read the ordered tiers and both the creation-time and execution-time tier evaluations with the observations that produced them. |
 | GET `/v1/timeline/{id}` | List committed run events, including evidence digests. Supports `through`, `after` and `limit`. |
 | GET `/v1/archive-coverage` | Read referenced, unattached and missing blocks relative to the committed prefix. |
 
@@ -49,6 +50,13 @@ The graph includes both primary and alternate paths when checking for cycles. Tr
 The stage runner accounts separately for scheduled requests, launched requests, attempts, actual worker visits, drops and terminal outcomes. Unsent work is recorded when concurrency is exhausted or the monotonic pacing deadline passes. The drain barrier finishes in-flight attempts before the next phase. Live worker counters can observe traffic whose response never reached the controller. A drill results in one of a verified degradation, restored-after-abort, or an inconclusive degradation with confirmed restoration. An unresolved effect or incomplete recovery remains blocked.
 
 Fixture controls compare exact instance generation, action owner and pre-image. A local controller restart reads the worker's durable receipt before deciding whether to undo an action. A worker rotation starts a new generation and cannot authenticate old live counters. During an active drill, the effect time budget uses a monotonic clock. Recovery always resolves pending effects before sealing the new proof, including after restart. The latest pre-effect estimate and minimum protected throughput gate the local fault action.
+
+## Ordered reduction tiers
+
+A drill may declare several reduction tiers in business preference order. Each tier is a `reductionPpm` plus the protected aggregate entry rate it must preserve. At creation, the controller observes every fixture worker once and evaluates all tiers against that single observation set, including the capacity every entry jointly consumes. A tier is eligible when its post-reduction estimate still allows its `minRate`; the first eligible tier in declaration order is selected, and if none is eligible the drill is refused before any effect.
+
+Immediately before applying an effect the controller re-observes the fleet and re-evaluates the tiers, journaling the execution-time observation set and its selection. A changed worker generation or rate therefore re-selects a tier, or blocks the run explicitly when no tier remains eligible, without applying any action. The creation-time preflight stays on the journal and both evaluations are readable from `/v1/drills/{id}/preflight`. Action intents are checked against the selected tier, and the degraded-stage observation and every apply/revert receipt must match it before a proof is sealed.
+
 
 ## V1 persistence
 

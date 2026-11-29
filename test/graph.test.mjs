@@ -6,6 +6,7 @@ import { Topology } from '../dist/topology/graph.js';
 import { graphRevision } from '../dist/topology/model.js';
 import { schedule } from '../dist/load/schedule.js';
 import { recipe } from '../dist/load/model.js';
+import { evaluateTiers } from '../dist/drill/planning.js';
 import { graph, options } from '../scripts/scenario.mjs';
 
 test('decimal arithmetic remains exact across a shared dependency', () => {
@@ -52,4 +53,28 @@ test('calibration is a bound estimate override, and unobserved classes retain th
   });
   assert.deepEqual(output.rows.find(x=>x.service==='price').required,Ratio.whole(15).json());
   assert.equal(output.calibration,'sufficient');
+});
+
+test('declared tiers are evaluated in order, and the floor counts every shared dependency visit', () => {
+  const topology=new Topology(graphRevision(graph()));
+  const plan={
+    id:'tiered',graph:'checkout',revision:1,domains:['risk'],
+    tiers:[{reductionPpm:500_000,minRate:20},{reductionPpm:1_000_000,minRate:20}],
+    minSuccessPpm:1_000_000,ttlMs:10_000,recipe:recipe(options()),
+  };
+  const live=graph().instances.map(row=>({instance:row.id,generation:'gen-'+row.id,rate:row.rate}));
+  const baseline=estimate(topology,{
+    graph:'checkout',revision:1,shares:plan.recipe.shares,offered:6,failedDomains:[],overrides:[],
+  },live);
+  const first=evaluateTiers(topology,plan,baseline);
+  assert.equal(first.selected,0);
+  assert.deepEqual(first.tiers.map(row=>row.eligible),[true,true]);
+  // The 50% tier leaves price at 20 effective units, which caps the aggregate
+  // offered rate at 20 even though cache is untouched.
+  assert.deepEqual(first.tiers[0].maxEntryRate,Ratio.whole(20).json());
+  // Requesting more protection than any tier can deliver leaves nothing selected.
+  const strict=evaluateTiers(topology,{...plan,tiers:[{reductionPpm:500_000,minRate:21},{reductionPpm:1_000_000,minRate:81}]},baseline);
+  assert.equal(strict.selected,null);
+  assert.deepEqual(strict.tiers.map(row=>row.eligible),[false,false]);
+  assert.deepEqual(strict.tiers.map(row=>row.reason),['degraded-below-protected-rate','degraded-below-protected-rate']);
 });

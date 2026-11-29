@@ -14,6 +14,7 @@ import type { Drill, Run } from '../store/projection.js';
 import { Repository } from '../store/repository.js';
 import type { Topology } from '../topology/graph.js';
 import type { EstimateInput, GraphRevision } from '../topology/model.js';
+import { normalizePlan } from './model.js';
 import type { DrillPlan } from './model.js';
 import { preflight, RunSequence } from './sequence.js';
 
@@ -164,7 +165,8 @@ export class Controller {
     });
   }
 
-  startRun(plan: DrillPlan) {
+  startRun(input: DrillPlan) {
+    const plan = normalizePlan(input);
     return this.write(async () => {
       const prior = this.records.projection.maybe(plan.id);
       if (prior) {
@@ -173,12 +175,32 @@ export class Controller {
       this.available();
       const topology = this.graph(plan.graph, plan.revision);
       const fleet = await this.fleet(topology);
-      const { envelope, degraded } = await preflight(topology, fleet, plan);
-      await this.records.append({ kind: 'drill.created', plan, graphHash: topology.hash, envelope, degraded });
+      const observed = await preflight(topology, fleet, plan);
+      ensure(observed.preflight.selected !== null, 'no declared reduction tier can sustain the protected rate');
+      await this.records.append({
+        kind: 'drill.created', plan, graphHash: topology.hash,
+        envelope: observed.envelope, preflight: observed.preflight,
+      });
       const run = this.records.projection.drill(plan.id);
       this.launch(run.id, signal => this.sequence(topology, fleet).startRun(run, signal, current => this.finish(current)));
       return this.run(run.id);
     });
+  }
+
+  /**
+   * Read the creation-time and execution-time tier evaluations with the
+   * observations that produced them.
+   */
+  drillPreflight(id: string) {
+    const run = this.records.projection.drill(id);
+    return {
+      run: run.id,
+      tiers: run.plan.tiers,
+      creation: { envelope: run.envelope, preflight: run.preflight },
+      execution: run.execution,
+      selectedTier: run.preflight.selected,
+      executedTier: run.execution?.preflight.selected ?? null,
+    };
   }
 
   abortRun(id: string) {

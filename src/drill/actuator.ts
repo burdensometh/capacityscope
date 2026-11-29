@@ -7,27 +7,7 @@ import { ensure, fingerprint, message, order } from '../inputs.js';
 import type { Drill } from '../store/projection.js';
 import type { ActionHistory } from '../evidence/recovery.js';
 import type { Repository } from '../store/repository.js';
-import type { Topology } from '../topology/graph.js';
-
-export interface ChangeTarget {
-  instance: string;
-  expectedRate: number;
-  newRate: number;
-  generation: string;
-}
-
-export function targetsFor(topology: Topology, run: Drill['plan'], states: WorkerState[]): ChangeTarget[] {
-  const state = new Map(states.map(row => [row.instance, row]));
-  return topology.resolveScope(run.domains).flatMap(instance => {
-    const live = state.get(instance.id);
-    ensure(live && live.action === null && live.rate === live.initialRate && live.initialRate === instance.rate,
-      'target is not at its expected initial capacity: ' + instance.id);
-    const effect = Math.max(1, Math.ceil(live.rate * run.reductionPpm / 1_000_000));
-    return live.rate === 0 ? [] : [{
-      instance: instance.id, expectedRate: live.rate, newRate: Math.max(0, live.rate - effect), generation: live.generation,
-    }];
-  });
-}
+import type { ChangeTarget } from './model.js';
 
 export function capacityViews(states: WorkerState[]) {
   return states.map(row => ({ instance: row.instance, rate: row.rate, generation: row.generation }));

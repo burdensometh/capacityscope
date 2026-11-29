@@ -33,6 +33,8 @@ function summary(row: Frame): FrameSummary {
     case 'load.created':
     case 'drill.created':
       return withRefs(event.plan.id, null, null, event.graphHash);
+    case 'drill.preflight':
+      return withRefs(event.run, null, 'preflight', event.envelope.fingerprint);
     case 'drill.phase':
       return withRefs(event.run, null, event.phase, null);
     case 'drill.abort':

@@ -232,6 +232,10 @@ class Api {
         allowed(filters, []);
         return recoveryCheckpoint(live);
       }
+      if (resource === 'preflight' && live.kind === 'drill') {
+        allowed(filters, []);
+        return this.controller.drillPreflight(id);
+      }
       if (resource === 'proof' && live.kind === 'drill') {
         allowed(filters, []);
         if (!live.proof) {

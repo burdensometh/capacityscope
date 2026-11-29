@@ -1,4 +1,4 @@
-import { allows, estimate } from '../capacity/envelope.js';
+import { estimate } from '../capacity/envelope.js';
 import type { Envelope } from '../capacity/envelope.js';
 import type { Boundary, Clock } from '../clock.js';
 import { successPpm } from '../evidence/report.js';
@@ -12,34 +12,22 @@ import { latestEvidence } from '../store/projection.js';
 import type { Drill, Run } from '../store/projection.js';
 import type { Repository } from '../store/repository.js';
 import type { Topology } from '../topology/graph.js';
-import { Actuator, capacityViews, targetsFor } from './actuator.js';
-import type { ChangeTarget } from './actuator.js';
-import type { DrillPhase, DrillPlan } from './model.js';
+import { Actuator, capacityViews } from './actuator.js';
+import type { DrillPhase, DrillPlan, DrillPreflight } from './model.js';
+import { evaluateTiers, planQuery } from './planning.js';
 
-export interface Preflight {
+export interface PreflightResult {
   envelope: Envelope;
-  degraded: Envelope;
-  targets: ChangeTarget[];
+  preflight: DrillPreflight;
 }
 
-export async function preflight(topology: Topology, fleet: FixtureFleet, plan: DrillPlan): Promise<Preflight> {
+/** Observe every fixture worker once and evaluate all declared tiers on that set. */
+export async function preflight(topology: Topology, fleet: FixtureFleet, plan: DrillPlan): Promise<PreflightResult> {
   await fleet.verifyRegistry();
-  const states = await fleet.states();
-  const targets = targetsFor(topology, plan, states);
-  ensure(targets.length > 0, 'drill has no affected workers');
-  const rate = maxRate(plan.recipe);
-  const query = {
-    graph: plan.graph, revision: plan.revision, offered: rate,
-    shares: plan.recipe.shares, failedDomains: [], overrides: [],
-  };
-  const evidence = capacityViews(states);
-  const envelope = estimate(topology, query, evidence);
-  const degraded = estimate(topology, {
-    ...query, overrides: targets.map(row => ({ instance: row.instance, rate: row.newRate })),
-  }, evidence);
-  ensure(allows(envelope, rate), 'baseline estimate cannot sustain planned load');
-  ensure(allows(degraded, plan.minRate), 'degraded estimate falls below protected rate');
-  return { envelope, degraded, targets };
+  const evidence = capacityViews(await fleet.states());
+  const envelope = estimate(topology, planQuery(plan), evidence);
+  const evaluated = evaluateTiers(topology, plan, envelope);
+  return { envelope, preflight: evaluated };
 }
 
 export class RunSequence {
@@ -102,7 +90,14 @@ export class RunSequence {
   }
 
   private async effectWindow(run: Drill, signal: AbortSignal): Promise<void> {
+    // Re-observe immediately before applying: a changed generation or rate
+    // forces a fresh selection, and no eligible tier blocks without any effect.
     const current = await preflight(this.topology, this.fleet, run.plan);
+    await this.repository.append({ kind: 'drill.preflight', run: run.id, envelope: current.envelope, preflight: current.preflight });
+    const selected = current.preflight.selected;
+    ensure(selected !== null, 'execution preflight found no sustainable reduction tier');
+    const tier = current.preflight.tiers[selected]!;
+
     const alarm = new AbortController();
     const stopAlarm = new AbortController();
     const clockAlarm = this.clock.wait(run.plan.ttlMs, stopAlarm.signal).then(
@@ -112,7 +107,7 @@ export class RunSequence {
     const effectSignal = AbortSignal.any([signal, alarm.signal]);
     const deadline = this.clock.now() + run.plan.ttlMs;
     try {
-      await this.actuator.apply(run, current.targets, deadline, effectSignal);
+      await this.actuator.apply(run, tier.targets, deadline, effectSignal);
       effectSignal.throwIfAborted();
       await this.phase(run, 'degraded');
       await this.stage(run, 'degraded', run.plan.recipe, effectSignal);
