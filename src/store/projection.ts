@@ -10,6 +10,8 @@ import type { LoadPlan, StagePlan } from '../load/model.js';
 import { validatePhase } from '../drill/model.js';
 import { verifyInitialPair, verifyObservationSet } from '../drill/planning.js';
 import type { DrillPhase, DrillPlan } from '../drill/model.js';
+import type { ProbePlan } from '../probe/model.js';
+import type { RateBoundary } from '../probe/boundary.js';
 import { absent, canonical, ensure } from '../inputs.js';
 import { GraphRegistry } from '../topology/graph.js';
 import type { Topology } from '../topology/graph.js';
@@ -38,6 +40,14 @@ export interface Measurement extends RunState {
   plan: LoadPlan;
 }
 
+export interface ProbeRun extends RunState {
+  kind: 'probe';
+  plan: ProbePlan;
+  boundary: RateBoundary | null;
+  insufficient: number[];
+  boundarySeq: number | null;
+}
+
 export interface Drill extends RunState {
   kind: 'drill';
   plan: DrillPlan;
@@ -52,7 +62,7 @@ export interface Drill extends RunState {
   proof: RecoveryProof | null;
 }
 
-export type Run = Measurement | Drill;
+export type Run = Measurement | ProbeRun | Drill;
 
 export function stageOf(run: Run, id: string): StageRecord {
   const selected = run.stages.find(stage => stage.plan.stage === id);
@@ -89,6 +99,9 @@ export class Projection {
       if (run.kind === 'load') {
         return !latestEvidence(run, 'standalone');
       }
+      if (run.kind === 'probe') {
+        return run.boundary === null;
+      }
       return run.phase !== 'recovered' && (
         run.phase !== 'blocked' || (run.proof === null && run.actions.size > 0)
       );
@@ -99,6 +112,14 @@ export class Projection {
     const run = this.selected(id);
     if (run.kind !== 'drill') {
       absent('drill does not exist: ' + id);
+    }
+    return run;
+  }
+
+  probe(id: string): ProbeRun {
+    const run = this.selected(id);
+    if (run.kind !== 'probe') {
+      absent('probe does not exist: ' + id);
     }
     return run;
   }
@@ -122,6 +143,24 @@ export class Projection {
       case 'load.created': {
         const run: Measurement = { id: event.plan.id, kind: 'load', plan: event.plan, graphHash: event.graphHash, stages: [] };
         this.register(run);
+        break;
+      }
+      case 'probe.created': {
+        const run: ProbeRun = {
+          id: event.plan.id, kind: 'probe', plan: event.plan, graphHash: event.graphHash,
+          stages: [], boundary: null, insufficient: [], boundarySeq: null,
+        };
+        this.register(run);
+        break;
+      }
+      case 'probe.boundary': {
+        const run = this.probe(event.run);
+        ensure(run.boundary === null, 'probe boundary was already sealed');
+        ensure(event.insufficient.every(rate => run.plan.rates.includes(rate)),
+          'insufficient rate is not part of the probe ladder');
+        run.boundary = event.boundary;
+        run.insufficient = event.insufficient;
+        run.boundarySeq = frame.seq;
         break;
       }
       case 'drill.created': {
@@ -219,9 +258,13 @@ export class Projection {
     const run = this.selected(plan.run);
     const topology = this.topology(run);
     ensure(!run.stages.some(row => row.plan.stage === plan.stage), 'stage id was used already');
-    const wanted = plan.phase === 'probe' || plan.phase === 'recovery' ? 'verifying' : plan.phase;
-    ensure(run.kind === 'load' ? wanted === 'standalone' : wanted === run.phase,
-      'stage is not allowed in the current run phase');
+    if (run.kind === 'probe') {
+      ensure(plan.phase === 'probe' && run.boundary === null, 'probe stage is not allowed after the boundary is sealed');
+    } else {
+      const wanted = plan.phase === 'probe' || plan.phase === 'recovery' ? 'verifying' : plan.phase;
+      ensure(run.kind === 'load' ? wanted === 'standalone' : wanted === run.phase,
+        'stage is not allowed in the current run phase');
+    }
     ensure(plan.graphHash === topology.hash && plan.graphHash === envelope.graphHash, 'stage graph fingerprint mismatch');
     verifyObservationSet(topology, envelope.instanceEvidence);
     const recomputed = estimate(topology, {
@@ -276,6 +319,14 @@ export function runView(run: Run) {
   if (run.kind === 'load') {
     return { kind: run.kind, id: run.id, graphHash: run.graphHash, state: evidence.some(row => row.sealedSeq !== null)
       ? 'sealed' : 'pending', evidence };
+  }
+  if (run.kind === 'probe') {
+    return {
+      kind: run.kind, id: run.id, graphHash: run.graphHash,
+      state: run.boundary === null ? 'running' : 'bounded',
+      boundary: run.boundary, insufficient: run.insufficient,
+      boundarySeq: run.boundarySeq, evidence,
+    };
   }
   return {
     kind: run.kind, id: run.id, phase: run.phase, graphHash: run.graphHash, detail: run.detail,

@@ -42,3 +42,14 @@ export function drill(id='loss', overrides={}) {
     ttlMs:10000, recipe:options(), ...overrides,
   };
 }
+
+export function probe(id='sweep', overrides={}) {
+  return {
+    id, graph:'checkout', revision:1,
+    shares:[{entry:'shop', weight:1}],
+    rates:[4, 8, 16, 32, 64],
+    durationMs:1000, concurrency:8, timeoutMs:4000, maxAttempts:1,
+    passPpm:1000000, minRequests:2,
+    ...overrides,
+  };
+}

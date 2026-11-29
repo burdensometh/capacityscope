@@ -5,6 +5,8 @@ import { drillPlan } from './drill/model.js';
 import type { Controller } from './drill/controller.js';
 import { actionTimeline, attribute, evidenceCheck, inspectSamples, runEvidence, stageEvidence } from './evidence/inspection.js';
 import { compareStages } from './evidence/comparison.js';
+import { probeReport } from './probe/report.js';
+import { probePlan } from './probe/model.js';
 import { archiveCoverage } from './store/coverage.js';
 import { close, json, listener, onLoopback, requestBody } from './http-io.js';
 import { absent, ensure, fields, identifier, integer, object, oneOf, InputError } from './inputs.js';
@@ -75,8 +77,9 @@ class Api {
     const method = request.method;
     if (path.length === 1) {
       allowed(filters, []);
+      const created = ['drills', 'load-runs', 'probes'].includes(path[0]!);
       const result = await this.collection(method, path[0]!, () => requestBody(request));
-      json(response, result, method === 'POST' && ['drills', 'load-runs'].includes(path[0]!) ? 202 : 200);
+      json(response, result, method === 'POST' && created ? 202 : 200);
       return;
     }
     if (path.length === 2 && path[0] === 'timeline') {
@@ -111,12 +114,13 @@ class Api {
       json(response, { graph: topology.graph, hash: topology.hash });
       return;
     }
-    if (path[0] !== 'drills' && path[0] !== 'load-runs') {
+    if (path[0] !== 'drills' && path[0] !== 'load-runs' && path[0] !== 'probes') {
       absent('unknown resource');
     }
     const [kind, id, ...sub] = path;
     const run = this.controller.records.projection.selected(identifier(id, 'run'));
-    if (run.kind !== (kind === 'drills' ? 'drill' : 'load')) {
+    const expectedKind = kind === 'drills' ? 'drill' : kind === 'probes' ? 'probe' : 'load';
+    if (run.kind !== expectedKind) {
       absent('run type does not match the resource');
     }
     if (sub.length === 1 && sub[0] === 'abort' && run.kind === 'drill') {
@@ -171,6 +175,9 @@ class Api {
       case 'load-runs':
         requireMethod(method, 'POST');
         return this.controller.startLoad(loadPlan(await body()));
+      case 'probes':
+        requireMethod(method, 'POST');
+        return this.controller.startProbe(probePlan(await body()));
       case 'drills':
         requireMethod(method, 'POST');
         return this.controller.startRun(drillPlan(await body()));
@@ -222,7 +229,11 @@ class Api {
     if (parts.length === 1) {
       if (resource === 'evidence') {
         allowed(filters, []);
-        return runEvidence(live);
+        return live.kind === 'probe' ? probeReport(live) : runEvidence(live);
+      }
+      if (resource === 'boundary' && live.kind === 'probe') {
+        allowed(filters, []);
+        return probeReport(live).boundary;
       }
       if (resource === 'actions' && live.kind === 'drill') {
         allowed(filters, []);

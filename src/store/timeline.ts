@@ -31,8 +31,11 @@ function summary(row: Frame): FrameSummary {
     case 'graph.published':
       return withRefs(null, null, null, event.graph.id + '/' + event.graph.revision);
     case 'load.created':
+    case 'probe.created':
     case 'drill.created':
       return withRefs(event.plan.id, null, null, event.graphHash);
+    case 'probe.boundary':
+      return withRefs(event.run, null, 'bounded', JSON.stringify(event.boundary));
     case 'drill.phase':
       return withRefs(event.run, null, event.phase, null);
     case 'drill.abort':

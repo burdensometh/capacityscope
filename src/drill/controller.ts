@@ -9,8 +9,10 @@ import { rotateDomain } from '../fixture/rotation.js';
 import { compareCounters } from '../evidence/counter-audit.js';
 import { absent, canonical, conflict, ensure, message, Serial } from '../inputs.js';
 import type { LoadPlan } from '../load/model.js';
+import { ProbeSequence } from '../probe/sequence.js';
+import type { ProbePlan } from '../probe/model.js';
 import { latestEvidence, runView, stageOf } from '../store/projection.js';
-import type { Drill, Run } from '../store/projection.js';
+import type { Drill, ProbeRun, Run } from '../store/projection.js';
 import { Repository } from '../store/repository.js';
 import type { Topology } from '../topology/graph.js';
 import type { EstimateInput, GraphRevision } from '../topology/model.js';
@@ -164,6 +166,38 @@ export class Controller {
     });
   }
 
+  startProbe(plan: ProbePlan) {
+    return this.write(async () => {
+      const prior = this.records.projection.maybe(plan.id);
+      if (prior) {
+        return this.repeatProbe(prior, plan);
+      }
+      this.available();
+      const topology = this.graph(plan.graph, plan.revision);
+      for (const share of plan.shares) {
+        topology.entry(share.entry);
+      }
+      const fleet = await this.fleet(topology);
+      await fleet.verifyRegistry();
+      await this.records.append({ kind: 'probe.created', plan, graphHash: topology.hash });
+      const run = this.records.projection.probe(plan.id);
+      this.launchProbe(run, topology, fleet);
+      return this.run(plan.id);
+    });
+  }
+
+  private launchProbe(run: ProbeRun, topology: Topology, fleet: FixtureFleet): void {
+    const sequence = new ProbeSequence(this.records, topology, fleet, this.clock, this.boundary);
+    this.launch(run.id, async signal => sequence.run(run, signal));
+  }
+
+  private repeatProbe(prior: Run, plan: ProbePlan) {
+    if (prior.kind !== 'probe' || canonical(prior.plan) !== canonical(plan)) {
+      conflict('run id is already bound to different input');
+    }
+    return this.run(prior.id);
+  }
+
   startRun(plan: DrillPlan) {
     return this.write(async () => {
       const prior = this.records.projection.maybe(plan.id);
@@ -243,12 +277,17 @@ export class Controller {
     if (run.kind === 'load' && latestEvidence(run, 'standalone')) {
       return;
     }
+    if (run.kind === 'probe' && run.boundary !== null) {
+      return;
+    }
     const topology = this.records.projection.topology(run);
     const fleet = await this.fleet(topology);
     const sequence = this.sequence(topology, fleet);
     this.launch(run.id, async signal => {
       if (run.kind === 'load') {
         await sequence.stage(run, 'standalone', run.plan, signal);
+      } else if (run.kind === 'probe') {
+        await new ProbeSequence(this.records, topology, fleet, this.clock, this.boundary).run(run, signal);
       } else {
         await sequence.reconcileRun(run, current => this.finish(current));
       }

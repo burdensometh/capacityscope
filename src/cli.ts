@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { listen } from './api.js';
 import { Controller } from './drill/controller.js';
 import { actionTimeline, runEvidence, stageEvidence } from './evidence/inspection.js';
+import { probeReport } from './probe/report.js';
 import { InputError, ensure, fields, identifier, integer, object, text, message } from './inputs.js';
 import { exportV1Run, importV1Run, verifyArchive } from './store/archive.js';
 import { recoverWriter } from './store/journal.js';
@@ -154,6 +155,10 @@ async function run(command: string | undefined, options: string[]): Promise<void
       args.done();
       const { projection } = await openRun(settings.data);
       const current = projection.selected(id);
+      if (stage === undefined && current.kind === 'probe') {
+        out(probeReport(current));
+        return;
+      }
       out(stage === undefined ? runEvidence(current) : stageEvidence(current, identifier(stage, 'stage')));
       return;
     }
