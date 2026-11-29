@@ -1,5 +1,16 @@
 import { Ratio } from '../capacity/rational.js';
-import { ensure, fields, identifier, integer, list, object, text, unique } from '../inputs.js';
+import { ensure, fields, identifier, integer, list, object, oneOf, text, unique } from '../inputs.js';
+
+/**
+ * Reasons a primary dependency call can fail. They mirror the fixture visit
+ * outcomes so the same vocabulary is shared by plans, traffic and evidence.
+ */
+export const fallbackTriggers = ['paused', 'overload', 'dependency', 'unavailable'] as const;
+
+export type FallbackTrigger = typeof fallbackTriggers[number];
+
+/** Legacy graphs (no `fallbackOn`) keep the original "any failure" policy. */
+export const defaultFallbackTriggers: readonly FallbackTrigger[] = fallbackTriggers;
 
 export interface Service {
   id: string;
@@ -20,6 +31,11 @@ export interface CallEdge {
   class: string;
   coefficient: string;
   fallback: string | null;
+  /**
+   * When the alternate route may be used. Absent on legacy edges, which default
+   * to every failure reason so their stored behaviour and fingerprints are kept.
+   */
+  fallbackOn?: FallbackTrigger[];
 }
 
 export interface Entry {
@@ -71,17 +87,27 @@ function instance(value: unknown): Instance {
 
 function edge(value: unknown): CallEdge {
   const row = object(value, 'edge');
-  fields(row, ['id', 'from', 'to', 'class', 'coefficient', 'fallback']);
+  fields(row, ['id', 'from', 'to', 'class', 'coefficient', 'fallback', 'fallbackOn']);
   const coefficient = text(row.coefficient, 'coefficient', 16);
   ensure(Ratio.decimal(coefficient).compare(Ratio.whole(16)) <= 0, 'call coefficient exceeds 16');
-  return {
+  const fallback = row.fallback == null ? null : identifier(row.fallback, 'fallback service');
+  const result: CallEdge = {
     id: identifier(row.id, 'edge id'),
     from: identifier(row.from, 'caller'),
     to: identifier(row.to, 'callee'),
     class: identifier(row.class, 'request class'),
     coefficient,
-    fallback: row.fallback == null ? null : identifier(row.fallback, 'fallback service'),
+    fallback,
   };
+  if (row.fallbackOn !== undefined) {
+    ensure(fallback !== null, 'fallbackOn requires a fallback service');
+    const declared = list(row.fallbackOn, 'fallback triggers', fallbackTriggers.length, 1)
+      .map(item => oneOf(item, 'fallback trigger', fallbackTriggers));
+    unique(declared, item => item, 'fallback trigger');
+    // Store the set in canonical vocabulary order so equal conditions share a fingerprint.
+    result.fallbackOn = fallbackTriggers.filter(trigger => declared.includes(trigger));
+  }
+  return result;
 }
 
 function entry(value: unknown): Entry {
@@ -110,6 +136,16 @@ export function graphRevision(value: unknown): GraphRevision {
   unique(graph.edges, item => item.id, 'edge');
   unique(graph.entries, item => item.id, 'entry');
   return graph;
+}
+
+/** The activation condition stored on an edge, with legacy edges expanded to "any failure". */
+export function fallbackTriggersOf(edge: CallEdge): readonly FallbackTrigger[] {
+  return edge.fallbackOn ?? defaultFallbackTriggers;
+}
+
+/** Whether a failed primary call on this edge may be replaced by the alternate route. */
+export function fallbackPermitted(edge: CallEdge, trigger: FallbackTrigger): boolean {
+  return edge.fallback !== null && fallbackTriggersOf(edge).includes(trigger);
 }
 
 export function shares(value: unknown): EntryShare[] {

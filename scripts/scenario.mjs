@@ -20,6 +20,15 @@ export function graph() {
   };
 }
 
+// A policy-aware revision: the quote edge only switches to `cheap` when the
+// primary is paused or refuses work, not when an application dependency fails.
+export function policyGraph(revision = 2) {
+  const value = graph();
+  value.revision = revision;
+  value.edges.find(row => row.id === 'quote').fallbackOn = ['paused', 'overload'];
+  return value;
+}
+
 export function options(overrides={}) {
   return {
     shares: [{entry:'shop', weight:1}],

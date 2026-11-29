@@ -66,6 +66,24 @@ export interface Visit {
   outcome: 'ok' | 'paused' | 'overload' | 'dependency' | 'unavailable';
 }
 
+export type FailureOutcome = Exclude<Visit['outcome'], 'ok'>;
+
+/**
+ * Rank a primary service's per-instance results into one final attribution.
+ * The order matches the policy vocabulary (pause, capacity rejection, then
+ * application dependency failure) so a decision can be re-derived from visits.
+ */
+const attributionOrder: readonly FailureOutcome[] = ['paused', 'overload', 'dependency', 'unavailable'];
+
+export function primaryTrigger(outcomes: readonly Visit['outcome'][]): FailureOutcome {
+  for (const candidate of attributionOrder) {
+    if (outcomes.includes(candidate)) {
+      return candidate;
+    }
+  }
+  return 'unavailable';
+}
+
 export interface WorkResult {
   run: string;
   stage: string;

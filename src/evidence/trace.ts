@@ -1,5 +1,7 @@
 import type { Topology } from '../topology/graph.js';
+import { fallbackPermitted } from '../topology/model.js';
 import type { CallEdge } from '../topology/model.js';
+import { primaryTrigger } from '../fixture/protocol.js';
 import type { Visit } from '../fixture/protocol.js';
 import { ensure, key } from '../inputs.js';
 import type { Attempt, Sample } from '../load/model.js';
@@ -25,6 +27,7 @@ export class TraceCheck {
 
   private verifyAttempt(entry: string, requestClass: string, attempt: Attempt): void {
     const paths = new Map<string, Set<string>>();
+    const calls = new Map<string, Visit[]>();
     let rootHealthy = false;
     for (const visit of attempt.visits) {
       this.verifyGeneration(visit);
@@ -45,8 +48,26 @@ export class TraceCheck {
       const touched = paths.get(id) ?? new Set();
       touched.add(visit.service);
       paths.set(id, touched);
+      const group = calls.get(id) ?? [];
+      group.push(visit);
+      calls.set(id, group);
+    }
+    for (const visit of attempt.visits) {
+      if (visit.fallback) {
+        this.verifyRoute(visit, calls);
+      }
     }
     ensure(attempt.outcome !== 'ok' || rootHealthy, 'successful request lacks a successful root visit');
+  }
+
+  private verifyRoute(visit: Visit, calls: Map<string, Visit[]>): void {
+    const edge = this.byEdge.get(visit.edge!)!;
+    const base = key(...visit.path.slice(0, -1));
+    const primaries = (calls.get(base) ?? []).filter(row => !row.fallback && row.edge === visit.edge);
+    ensure(primaries.every(row => row.outcome !== 'ok'), 'alternate route used while the primary service was healthy');
+    const trigger = primaries.length === 0 ? 'unavailable' : primaryTrigger(primaries.map(row => row.outcome));
+    ensure(fallbackPermitted(edge, trigger),
+      'alternate route used for an attribution the edge does not permit: ' + edge.id + '/' + trigger);
   }
 
   private verifyGeneration(visit: Visit): void {

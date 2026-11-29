@@ -1,8 +1,9 @@
 import { ensure, key, order } from '../inputs.js';
 import type { Topology } from '../topology/graph.js';
+import { fallbackPermitted } from '../topology/model.js';
 import type { CallEdge } from '../topology/model.js';
-import { callCount, entropy } from './protocol.js';
-import type { Peer, Visit, WorkRequest, WorkResult } from './protocol.js';
+import { callCount, entropy, primaryTrigger } from './protocol.js';
+import type { FailureOutcome, Peer, Visit, WorkRequest, WorkResult } from './protocol.js';
 
 export class PeerSet {
   private byService = new Map<string, Peer[]>();
@@ -75,6 +76,8 @@ function failed(service: string, peer: Peer | undefined, path: string[], edge: s
 export interface CallResult {
   ok: boolean;
   visits: Visit[];
+  /** Final attribution for an unsuccessful call, after every available instance was tried. */
+  trigger: FailureOutcome | null;
 }
 
 export async function tryService(
@@ -85,12 +88,14 @@ export async function tryService(
   signal: AbortSignal,
   edge: string | null,
   fallback: boolean,
+  exhaust = false,
 ): Promise<CallResult> {
   const candidates = peers.candidates(service, key(request.request, ...request.path));
   const visits: Visit[] = [];
   if (candidates.length === 0) {
-    return { ok: false, visits: [{ ...failed(service, undefined, request.path, edge), fallback }] };
+    return { ok: false, visits: [{ ...failed(service, undefined, request.path, edge), fallback }], trigger: 'unavailable' };
   }
+  const outcomes: FailureOutcome[] = [];
   for (const peer of candidates) {
     if (signal.aborted) {
       break;
@@ -101,16 +106,20 @@ export async function tryService(
       ensure(root !== undefined && root.instance === peer.instance, 'fixture response has no local visit');
       visits.push({ ...root, edge, fallback }, ...children);
       if (result.outcome === 'ok') {
-        return { ok: true, visits };
+        return { ok: true, visits, trigger: null };
       }
-      if (result.outcome === 'dependency') {
+      outcomes.push(result.outcome);
+      // An application-level failure recurs across instances unless the caller asks
+      // the primary service to finish every available attempt before attributing.
+      if (result.outcome === 'dependency' && !exhaust) {
         break;
       }
     } catch {
       visits.push({ ...failed(service, peer, request.path, edge), fallback });
+      outcomes.push('unavailable');
     }
   }
-  return { ok: false, visits };
+  return { ok: false, visits, trigger: outcomes.length === 0 ? 'unavailable' : primaryTrigger(outcomes) };
 }
 
 async function callEdge(
@@ -125,24 +134,31 @@ async function callEdge(
   let ok = true;
   for (let index = 0; index < count; index += 1) {
     if (signal.aborted || visits.length >= 256) {
-      return { ok: false, visits };
+      return { ok: false, visits, trigger: null };
     }
     const value = { ...request, path: [...request.path, edge.id + '-' + index] };
-    const primary = await tryService(peers, edge.to, value, token, signal, edge.id, false);
+    // A policy edge tries every available instance so the final attribution is
+    // known before deciding. A legacy edge keeps its original short-circuit on
+    // an application-level failure, preserving the current alternate behaviour.
+    const exhaust = edge.fallbackOn !== undefined;
+    const primary = await tryService(peers, edge.to, value, token, signal, edge.id, false, exhaust);
     visits.push(...primary.visits);
     if (primary.ok) {
       continue;
     }
-    if (edge.fallback === null) {
+    if (signal.aborted) {
+      return { ok: false, visits, trigger: primary.trigger };
+    }
+    if (primary.trigger === null || !fallbackPermitted(edge, primary.trigger)) {
       ok = false;
       continue;
     }
     const alternative = { ...value, path: [...value.path, 'fallback'] };
-    const next = await tryService(peers, edge.fallback, alternative, token, signal, edge.id, true);
+    const next = await tryService(peers, edge.fallback!, alternative, token, signal, edge.id, true);
     visits.push(...next.visits);
     ok = ok && next.ok;
   }
-  return { ok, visits };
+  return { ok, visits, trigger: ok ? null : 'dependency' };
 }
 
 export async function executeCalls(
@@ -163,8 +179,8 @@ export async function executeCalls(
     visits.push(...result.visits);
     ok = ok && result.ok;
     if (visits.length >= 256 || signal.aborted) {
-      return { ok: false, visits: visits.slice(0, 256) };
+      return { ok: false, visits: visits.slice(0, 256), trigger: result.trigger };
     }
   }
-  return { ok, visits };
+  return { ok, visits, trigger: ok ? null : 'dependency' };
 }

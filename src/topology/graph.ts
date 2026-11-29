@@ -10,9 +10,12 @@ export class Topology {
   readonly byDomain = new Map<string, Instance[]>();
   readonly outgoing = new Map<string, CallEdge[]>();
   readonly ordered: string[];
+  /** True when at least one edge declares an explicit activation condition. */
+  readonly policyAware: boolean;
 
   constructor(readonly graph: GraphRevision) {
     this.hash = fingerprint('capacityscope/graph/v1', graph);
+    this.policyAware = graph.edges.some(row => row.fallbackOn !== undefined);
     this.services = new Map(graph.services.map((row, index) => [row.id, index]));
     this.instances = new Map(graph.instances.map(row => [row.id, row]));
     this.entries = new Map(graph.entries.map(row => [row.id, row]));

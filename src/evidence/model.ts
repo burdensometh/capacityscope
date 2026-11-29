@@ -1,6 +1,7 @@
 import type { Exact } from '../capacity/rational.js';
 import type { ActionReceipt, WorkerState } from '../fixture/protocol.js';
 import type { StagePlan } from '../load/model.js';
+import type { FallbackTrigger } from '../topology/model.js';
 
 export interface DependencyEvidence {
   service: string;
@@ -18,6 +19,27 @@ export interface DependencyEvidence {
     calls: number;
     workUnits: number;
   }[];
+}
+
+/**
+ * Route usage for one edge that was actually traversed. The primary and the
+ * permitted alternate calls are counted separately so a reader can see both
+ * paths. `switched` counts logical calls that ended on the alternate; each such
+ * call is still one entrance terminal outcome. `triggers` records the final
+ * attribution that permitted each switch, so the applied activation condition
+ * can be re-verified against the graph revision.
+ */
+export interface RouteEvidence {
+  edge: string;
+  from: string;
+  to: string;
+  fallback: string | null;
+  /** Activation condition as applied by this stage; null means the legacy "any failure" default. */
+  fallbackOn: FallbackTrigger[] | null;
+  primary: number;
+  alternate: number;
+  switched: number;
+  triggers: { trigger: FallbackTrigger; count: number }[];
 }
 
 export interface EvidenceBundle {
@@ -43,6 +65,8 @@ export interface EvidenceBundle {
   p50Ms: number | null;
   p95Ms: number | null;
   dependencies: DependencyEvidence[];
+  /** Present only for policy-aware stages so legacy evidence fingerprints are unchanged. */
+  routes?: RouteEvidence[];
   fingerprint: string;
 }
 

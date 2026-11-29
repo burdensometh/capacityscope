@@ -1,6 +1,7 @@
 import { estimate } from '../capacity/envelope.js';
 import { fromExact, Ratio } from '../capacity/rational.js';
 import type { Envelope, CoefficientCalibration } from '../capacity/envelope.js';
+import { primaryTrigger } from '../fixture/protocol.js';
 import type { Visit } from '../fixture/protocol.js';
 import { canonical, ensure, fingerprint, key, order } from '../inputs.js';
 import { maxRate } from '../load/model.js';
@@ -9,7 +10,8 @@ import { schedule } from '../load/schedule.js';
 import type { Scheduled } from '../load/schedule.js';
 import type { BlockRef } from '../store/blocks.js';
 import type { Topology } from '../topology/graph.js';
-import type { DependencyEvidence, EvidenceBundle } from './model.js';
+import type { FallbackTrigger } from '../topology/model.js';
+import type { DependencyEvidence, EvidenceBundle, RouteEvidence } from './model.js';
 import { TraceCheck } from './trace.js';
 
 function quantile(input: number[], p: number): number | null {
@@ -71,6 +73,68 @@ function summarizeVisit(
   bucket.workUnits += visit.units;
 }
 
+/**
+ * Split each edge's traffic into primary and permitted alternate calls. Primary
+ * visits count actual worker attempts. An alternate's path ends in `fallback`,
+ * so stripping that suffix selects the primary attempts that produced its final
+ * attribution. `switched` counts each logical edge call once, which keeps the
+ * entrance's single terminal outcome intact even when several instances were tried.
+ */
+function summarizeRoutes(
+  topology: Topology,
+  stats: Map<string, RouteEvidence>,
+  visits: Visit[],
+): void {
+  const groups = new Map<string, {edge: string; primaries: Visit[]; alternates: Visit[]}>();
+  for (const visit of visits) {
+    if (visit.edge === null) {
+      continue;
+    }
+    const base = visit.fallback ? visit.path.slice(0, -1) : visit.path;
+    const id = key(visit.edge, ...base);
+    const group = groups.get(id) ?? { edge: visit.edge, primaries: [], alternates: [] };
+    (visit.fallback ? group.alternates : group.primaries).push(visit);
+    groups.set(id, group);
+  }
+  for (const group of groups.values()) {
+    const row = routeRow(topology, stats, group.edge);
+    row.primary += group.primaries.length;
+    row.alternate += group.alternates.length;
+    if (group.alternates.length === 0) {
+      continue;
+    }
+    // One logical edge call switched, attributed by the primary attempts it replaced.
+    row.switched += 1;
+    const trigger = primaryTrigger(group.primaries.length === 0
+      ? ['unavailable'] : group.primaries.map(item => item.outcome));
+    tallyTrigger(row, trigger);
+  }
+}
+
+function tallyTrigger(row: RouteEvidence, trigger: FallbackTrigger): void {
+  const existing = row.triggers.find(entry => entry.trigger === trigger);
+  if (existing) {
+    existing.count += 1;
+  } else {
+    row.triggers.push({ trigger, count: 1 });
+  }
+}
+
+function routeRow(topology: Topology, stats: Map<string, RouteEvidence>, edgeId: string): RouteEvidence {
+  const existing = stats.get(edgeId);
+  if (existing) {
+    return existing;
+  }
+  const edge = topology.graph.edges.find(row => row.id === edgeId)!;
+  const row: RouteEvidence = {
+    edge: edge.id, from: edge.from, to: edge.to, fallback: edge.fallback,
+    fallbackOn: edge.fallbackOn ?? null,
+    primary: 0, alternate: 0, switched: 0, triggers: [],
+  };
+  stats.set(edgeId, row);
+  return row;
+}
+
 export function deriveEnvelope(topology: Topology, plan: StagePlan): Envelope {
   return estimate(topology, {
     graph: topology.graph.id,
@@ -101,6 +165,7 @@ export function publishEvidence(
   }));
   const byService = new Map(dependencies.map(row => [row.service, row]));
   const byInstance = new Map<string, InstanceStats>();
+  const routeStats = new Map<string, RouteEvidence>();
   const timing: number[] = [];
   const trace = new TraceCheck(topology, envelope.instanceEvidence);
   const counts = { ok: 0, failed: 0, timeout: 0, drop: 0, aborted: 0 };
@@ -121,6 +186,7 @@ export function publishEvidence(
       for (const visit of attempt.visits) {
         summarizeVisit(topology, byService, byInstance, visit);
       }
+      summarizeRoutes(topology, routeStats, attempt.visits);
     }
   }
   for (const row of dependencies) {
@@ -134,6 +200,11 @@ export function publishEvidence(
     estimate: envelope.fingerprint, startedAt: block.startedAt, duration: block.duration, complete: block.complete,
     offered: offered.length, launched, attempts, ...counts,
     p50Ms: quantile(timing, 0.50), p95Ms: quantile(timing, 0.95), dependencies,
+    ...(topology.policyAware ? {
+      routes: Array.from(routeStats.values())
+        .sort((a, b) => order(a.edge, b.edge))
+        .map(row => ({ ...row, triggers: [...row.triggers].sort((a, b) => order(a.trigger, b.trigger)) })),
+    } : {}),
   };
   return { ...data, fingerprint: fingerprint('capacityscope/evidence/v1', data) };
 }
@@ -141,7 +212,8 @@ export function publishEvidence(
 export function compareEvidence(before: EvidenceBundle, after: EvidenceBundle) {
   ensure(before.graphHash === after.graphHash, 'stages used different graphs');
   const base = new Map(before.dependencies.map(row => [row.service, row]));
-  return {
+  const priorRoutes = new Map((before.routes ?? []).map(row => [row.edge, row]));
+  const result = {
     before: before.fingerprint,
     after: after.fingerprint,
     beforeSuccessPpm: successPpm(before),
@@ -154,6 +226,21 @@ export function compareEvidence(before: EvidenceBundle, after: EvidenceBundle) {
         units: row.workUnits - old.workUnits,
         fallback: row.fallback - old.fallback,
         failures: row.failures - old.failures,
+      };
+    }),
+  };
+  if (before.routes === undefined && after.routes === undefined) {
+    return result;
+  }
+  return {
+    ...result,
+    routes: (after.routes ?? []).map(row => {
+      const old = priorRoutes.get(row.edge);
+      return {
+        edge: row.edge,
+        primary: row.primary - (old?.primary ?? 0),
+        alternate: row.alternate - (old?.alternate ?? 0),
+        switched: row.switched - (old?.switched ?? 0),
       };
     }),
   };

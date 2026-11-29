@@ -1,5 +1,6 @@
 import { ensure, fingerprint, key, order } from '../inputs.js';
 import type { Topology } from '../topology/graph.js';
+import { fallbackPermitted } from '../topology/model.js';
 import type { EntryShare, EstimateInput } from '../topology/model.js';
 import { fromExact, Ratio, ZERO } from './rational.js';
 import type { Exact } from './rational.js';
@@ -124,7 +125,10 @@ export function estimate(
         continue;
       }
       const coefficient = coefficients.get(key(edge.id, edge.class)) ?? Ratio.decimal(edge.coefficient);
-      const target = (available.get(edge.to)?.n ?? 0n) > 0n ? edge.to : edge.fallback ?? edge.to;
+      // A primary with no available supply counts as a pause, which is only
+      // rerouted when the edge's activation condition includes that attribution.
+      const target = (available.get(edge.to)?.n ?? 0n) > 0n || !fallbackPermitted(edge, 'paused')
+        ? edge.to : edge.fallback!;
       addVisit(target, edge.class, count.multiply(coefficient));
     }
   }

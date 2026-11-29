@@ -3,10 +3,10 @@ import test from 'node:test';
 import { allows, compareEnvelope, estimate } from '../dist/capacity/envelope.js';
 import { Ratio } from '../dist/capacity/rational.js';
 import { Topology } from '../dist/topology/graph.js';
-import { graphRevision } from '../dist/topology/model.js';
+import { fallbackPermitted, graphRevision } from '../dist/topology/model.js';
 import { schedule } from '../dist/load/schedule.js';
 import { recipe } from '../dist/load/model.js';
-import { graph, options } from '../scripts/scenario.mjs';
+import { graph, options, policyGraph } from '../scripts/scenario.mjs';
 
 test('decimal arithmetic remains exact across a shared dependency', () => {
   assert.deepEqual(Ratio.decimal('0.1').add(Ratio.decimal('0.2')).json(),Ratio.decimal('0.3').json());
@@ -52,4 +52,54 @@ test('calibration is a bound estimate override, and unobserved classes retain th
   });
   assert.deepEqual(output.rows.find(x=>x.service==='price').required,Ratio.whole(15).json());
   assert.equal(output.calibration,'sufficient');
+});
+
+test('legacy edges keep the any-failure default while explicit policies restrict activation', () => {
+  const legacy=graphRevision(graph()).edges.find(row=>row.id==='quote');
+  assert.equal(legacy.fallbackOn,undefined);
+  assert.equal(new Topology(graphRevision(graph())).policyAware,false);
+  for (const trigger of ['paused','overload','dependency','unavailable']) {
+    assert.equal(fallbackPermitted(legacy,trigger),true);
+  }
+  const aware=graphRevision(policyGraph()).edges.find(row=>row.id==='quote');
+  assert.deepEqual(aware.fallbackOn,['paused','overload']);
+  assert.equal(new Topology(graphRevision(policyGraph())).policyAware,true);
+  assert.equal(fallbackPermitted(aware,'paused'),true);
+  assert.equal(fallbackPermitted(aware,'overload'),true);
+  assert.equal(fallbackPermitted(aware,'dependency'),false);
+  assert.equal(fallbackPermitted(aware,'unavailable'),false);
+});
+
+test('fallbackOn is validated, canonicalised and only allowed with an alternate', () => {
+  const noAlternate=graph();
+  noAlternate.edges[1].fallbackOn=['paused'];
+  assert.throws(()=>graphRevision(noAlternate),/fallbackOn requires/);
+  const unknown=graph();
+  unknown.edges[0].fallbackOn=['paused','timeout'];
+  assert.throws(()=>graphRevision(unknown),/fallback trigger/);
+  const repeated=graph();
+  repeated.edges[0].fallbackOn=['paused','paused'];
+  assert.throws(()=>graphRevision(repeated),/duplicate fallback trigger/);
+  const unordered=graph();
+  unordered.edges[0].fallbackOn=['unavailable','paused'];
+  const ordered=graph();
+  ordered.edges[0].fallbackOn=['paused','unavailable'];
+  assert.deepEqual(graphRevision(unordered).edges[0].fallbackOn,['paused','unavailable']);
+  assert.equal(graphRevision(unordered).edges[0].fallbackOn.join(),graphRevision(ordered).edges[0].fallbackOn.join());
+});
+
+test('capacity estimate only reroutes a dead primary when the edge permits the pause attribution', () => {
+  const input={graph:'checkout',shares:[{entry:'shop',weight:1}],offered:10,failedDomains:['risk'],overrides:[]};
+  const legacy=estimate(new Topology(graphRevision(graph())),input);
+  // Legacy "any failure" policy reroutes the paused primary to the alternate.
+  assert.equal(legacy.rows.find(row=>row.service==='cheap').unitDemandPerEntry.numerator,'1');
+  const permit=policyGraph();
+  permit.edges.find(row=>row.id==='quote').fallbackOn=['paused','overload'];
+  const rerouted=estimate(new Topology(graphRevision(permit)),input);
+  assert.equal(rerouted.rows.find(row=>row.service==='cheap').unitDemandPerEntry.numerator,'1');
+  const blocked=policyGraph();
+  blocked.edges.find(row=>row.id==='quote').fallbackOn=['dependency'];
+  const stayed=estimate(new Topology(graphRevision(blocked)),input);
+  assert.equal(stayed.rows.find(row=>row.service==='cheap').unitDemandPerEntry.numerator,'0');
+  assert.equal(stayed.rows.find(row=>row.service==='price').unitDemandPerEntry.numerator,'1');
 });
