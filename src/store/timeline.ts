@@ -3,6 +3,9 @@ import { ensure, message } from '../inputs.js';
 import { readJournal } from './journal.js';
 import type { Frame } from './journal.js';
 import { journalPath } from './repository.js';
+import { judgeBudget } from '../drill/budget.js';
+import type { BudgetDecision } from '../drill/budget.js';
+import type { Clock } from '../clock.js';
 
 export interface FrameSummary {
   seq: number;
@@ -38,6 +41,8 @@ function summary(row: Frame): FrameSummary {
     case 'drill.abort':
     case 'drill.readback':
       return withRefs(event.run, null, null, null);
+    case 'drill.budget':
+      return withRefs(event.budget.run, null, null, event.budget.bootGeneration);
     case 'drill.intent':
       return withRefs(event.intent.run, null, event.intent.operation, event.intent.id);
     case 'drill.receipt':
@@ -83,9 +88,20 @@ export interface RecoveryCheckpoint {
   visibleProof: string | null;
   resume: 'finished' | 'read-fixture-receipts' | 'run-new-probe' | 'blocked-before-effect';
   failure: string | null;
+  budget: {
+    reason: BudgetDecision['reason'];
+    expired: boolean;
+    detail: string;
+    bootGeneration: string;
+    anchoredBootGeneration: string | null;
+    deadlineUtc: number | null;
+    monotonicDeadline: number | null;
+    observedMonotonic: number | null;
+    observedUtc: number;
+  } | null;
 }
 
-export function recoveryCheckpoint(run: Drill, error?: unknown): RecoveryCheckpoint {
+export function recoveryCheckpoint(run: Drill, clock: Clock, error?: unknown): RecoveryCheckpoint {
   const actions = Array.from(run.actions.values());
   const unconfirmedEffects = actions.flatMap(row => row.applied === null ? [row.intent.id] : []);
   const pendingEffects = actions.flatMap(row => row.applied !== null && row.reverted === null ? [row.intent.id] : []);
@@ -94,9 +110,26 @@ export function recoveryCheckpoint(run: Drill, error?: unknown): RecoveryCheckpo
   const resume = run.proof !== null ? 'finished' :
     pendingEffects.length || unconfirmedEffects.length ? 'read-fixture-receipts' :
       actions.length ? 'run-new-probe' : 'blocked-before-effect';
+  const budget = actions.length === 0 ? null : (() => {
+    const legacy = run.budget === null
+      ? Math.min(...actions.map(row => row.intent.deadlineUtc))
+      : null;
+    const decision = judgeBudget(run.budget, clock, legacy);
+    return {
+      reason: decision.reason,
+      expired: decision.expired,
+      detail: decision.detail,
+      bootGeneration: decision.observed.bootGeneration,
+      anchoredBootGeneration: decision.budget?.bootGeneration ?? null,
+      deadlineUtc: decision.budget?.deadlineUtc ?? decision.legacyDeadlineUtc,
+      monotonicDeadline: decision.budget?.monotonicDeadline ?? null,
+      observedMonotonic: decision.observed.monotonic,
+      observedUtc: decision.observed.nowUtc,
+    };
+  })();
   return {
     pendingEffects, unconfirmedEffects, verifiedWorkers, incompleteStages,
-    visibleProof: run.proof?.fingerprint ?? null, resume,
+    visibleProof: run.proof?.fingerprint ?? null, resume, budget,
     failure: error === undefined ? run.detail : message(error),
   };
 }

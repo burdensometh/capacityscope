@@ -1,5 +1,5 @@
 import { noFaults, systemClock } from '../clock.js';
-import type { Boundary, Clock } from '../clock.js';
+import type { Boundary, Timer } from '../clock.js';
 import { tryService } from '../fixture/calls.js';
 import type { FixtureFleet } from '../fixture/setup.js';
 import { ensure } from '../inputs.js';
@@ -13,7 +13,7 @@ export class StageRunner {
   constructor(
     private readonly topology: Topology,
     private readonly fixture: FixtureFleet,
-    private readonly clock: Clock = systemClock,
+    private readonly clock: Timer = systemClock,
     private readonly boundary: Boundary = noFaults,
   ) {}
 

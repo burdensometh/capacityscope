@@ -1,6 +1,7 @@
 import type { GraphRevision } from '../topology/model.js';
 import type { LoadPlan, StagePlan } from '../load/model.js';
 import type { DrillPhase, DrillPlan } from '../drill/model.js';
+import type { EffectBudget } from '../drill/budget.js';
 import type { ActionIntent, ActionReceipt, WorkerState } from '../fixture/protocol.js';
 import type { BlockRef } from './blocks.js';
 import type { Envelope } from '../capacity/envelope.js';
@@ -12,6 +13,7 @@ export type Event =
   | { kind: 'drill.created'; plan: DrillPlan; graphHash: string; envelope: Envelope; degraded: Envelope }
   | { kind: 'drill.phase'; run: string; phase: DrillPhase; detail: string | null }
   | { kind: 'drill.abort'; run: string }
+  | { kind: 'drill.budget'; budget: EffectBudget }
   | { kind: 'drill.intent'; intent: ActionIntent }
   | { kind: 'drill.receipt'; receipt: ActionReceipt }
   | { kind: 'drill.readback'; run: string; states: WorkerState[] }

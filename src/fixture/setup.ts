@@ -10,7 +10,7 @@ import { graphRevision } from '../topology/model.js';
 import type { GraphRevision } from '../topology/model.js';
 import { atomicWrite, syncFolder } from '../store/atomic.js';
 import { systemClock } from '../clock.js';
-import type { Clock } from '../clock.js';
+import type { Timer } from '../clock.js';
 import type { ActionIntent, ActionReceipt, Peer, WorkerState } from './protocol.js';
 import { PeerSet } from './calls.js';
 import { inspectManager } from './inspection.js';
@@ -166,7 +166,7 @@ export class FixtureFleet {
     return counterEvidence(run, stage, received, domains);
   }
 
-  async waitForIdle(run: string, stage: string, clock: Clock): Promise<void> {
+  async waitForIdle(run: string, stage: string, clock: Timer): Promise<void> {
     const until = clock.monotonic() + 5_000;
     let quiet = false;
     while (clock.monotonic() <= until) {

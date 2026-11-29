@@ -1,4 +1,4 @@
-import type { Clock } from '../clock.js';
+import type { Timer } from '../clock.js';
 import { maxRate } from './model.js';
 import type { LoadRecipe } from './model.js';
 import type { Scheduled } from './schedule.js';
@@ -13,7 +13,7 @@ export class PaceFence {
   private permittedAt = -Infinity;
 
   constructor(
-    private readonly clock: Clock,
+    private readonly clock: Timer,
     recipe: LoadRecipe,
   ) {
     this.start = this.clock.monotonic();

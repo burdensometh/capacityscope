@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { noFaults, systemClock } from '../clock.js';
+import { loadSystemClock, noFaults } from '../clock.js';
 import type { Boundary, Clock } from '../clock.js';
 import { estimate } from '../capacity/envelope.js';
 import { calibration } from '../evidence/report.js';
@@ -45,7 +45,7 @@ export class Controller {
     fixtures: string,
     options: {clock?: Clock; boundary?: Boundary} = {},
   ): Promise<Controller> {
-    const clock = options.clock ?? systemClock;
+    const clock = options.clock ?? await loadSystemClock();
     const boundary = options.boundary ?? noFaults;
     return new Controller(root, fixtures, await Repository.open(root, clock, boundary), clock, boundary);
   }
@@ -250,7 +250,8 @@ export class Controller {
       if (run.kind === 'load') {
         await sequence.stage(run, 'standalone', run.plan, signal);
       } else {
-        await sequence.reconcileRun(run, current => this.finish(current));
+        await sequence.reconcileRun(run, current => this.finish(current),
+          run.aborted ? 'drill aborted by operator' : undefined);
       }
     });
   }

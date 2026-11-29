@@ -230,7 +230,7 @@ class Api {
       }
       if (resource === 'checkpoint' && live.kind === 'drill') {
         allowed(filters, []);
-        return recoveryCheckpoint(live);
+        return recoveryCheckpoint(live, this.controller.clock);
       }
       if (resource === 'proof' && live.kind === 'drill') {
         allowed(filters, []);

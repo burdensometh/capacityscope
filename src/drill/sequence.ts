@@ -15,6 +15,8 @@ import type { Topology } from '../topology/graph.js';
 import { Actuator, capacityViews, targetsFor } from './actuator.js';
 import type { ChangeTarget } from './actuator.js';
 import type { DrillPhase, DrillPlan } from './model.js';
+import { judgeBudget, openBudget } from './budget.js';
+import type { BudgetDecision } from './budget.js';
 
 export interface Preflight {
   envelope: Envelope;
@@ -103,6 +105,9 @@ export class RunSequence {
 
   private async effectWindow(run: Drill, signal: AbortSignal): Promise<void> {
     const current = await preflight(this.topology, this.fleet, run.plan);
+    const budget = openBudget(run.id, run.plan.ttlMs, this.clock);
+    await this.repository.append({ kind: 'drill.budget', budget });
+    await this.boundary('drill.afterBudget', run.id);
     const alarm = new AbortController();
     const stopAlarm = new AbortController();
     const clockAlarm = this.clock.wait(run.plan.ttlMs, stopAlarm.signal).then(
@@ -110,9 +115,8 @@ export class RunSequence {
       error => { if (!stopAlarm.signal.aborted) { alarm.abort(error); } },
     );
     const effectSignal = AbortSignal.any([signal, alarm.signal]);
-    const deadline = this.clock.now() + run.plan.ttlMs;
     try {
-      await this.actuator.apply(run, current.targets, deadline, effectSignal);
+      await this.actuator.apply(run, current.targets, budget.deadlineUtc, effectSignal);
       effectSignal.throwIfAborted();
       await this.phase(run, 'degraded');
       await this.stage(run, 'degraded', run.plan.recipe, effectSignal);
@@ -135,7 +139,7 @@ export class RunSequence {
     try {
       if (run.phase !== 'verifying') {
         if (run.phase !== 'restoring') {
-          await this.phase(run, 'restoring', cause ?? (this.actuator.expired(run) ? 'action deadline elapsed' : null));
+          await this.phase(run, 'restoring', cause !== undefined ? cause : this.restoreCause(run));
         }
         const states = await this.actuator.restore(run);
         await this.repository.append({ kind: 'drill.readback', run: run.id, states });
@@ -162,5 +166,26 @@ export class RunSequence {
 
   async phase(run: Drill, phase: DrillPhase, detail: string | null = null): Promise<void> {
     await this.repository.append({ kind: 'drill.phase', run: run.id, phase, detail });
+  }
+
+  budgetDecision(run: Drill): BudgetDecision {
+    const legacy = run.budget === null ? this.actuator.earliestDeadlineUtc(run) : null;
+    return judgeBudget(run.budget, this.clock, legacy);
+  }
+
+  private restoreCause(run: Drill): string | null {
+    const decision = this.budgetDecision(run);
+    switch (decision.reason) {
+      case 'boot-generation-changed':
+        return 'effect revoked: ' + decision.detail;
+      case 'deadline-elapsed':
+        return 'action deadline elapsed: ' + decision.detail;
+      case 'legacy-wall-deadline-elapsed':
+        return 'v1 wall-clock action deadline elapsed: ' + decision.detail;
+      case 'legacy-pending':
+      case 'active':
+      default:
+        return null;
+    }
   }
 }

@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { noFaults, systemClock } from '../clock.js';
-import type { Boundary, Clock } from '../clock.js';
+import type { Boundary, Timer } from '../clock.js';
 import type { Event } from './event.js';
 import { Journal, readJournal } from './journal.js';
 import { BlockStore } from './blocks.js';
@@ -20,11 +20,11 @@ export class Repository {
     readonly projection: Projection,
     readonly blocks: BlockStore,
     private readonly journal: Journal,
-    private readonly clock: Clock,
+    private readonly clock: Timer,
     private readonly boundary: Boundary,
   ) {}
 
-  static async open(root: string, clock = systemClock, boundary = noFaults): Promise<Repository> {
+  static async open(root: string, clock: Timer = systemClock, boundary = noFaults): Promise<Repository> {
     const blocks = new BlockStore(join(root, 'samples'));
     const projection = new Projection(blocks);
     const journal = await Journal.open(journalPath(root), row => projection.apply(row), boundary);

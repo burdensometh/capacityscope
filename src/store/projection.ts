@@ -10,6 +10,8 @@ import type { LoadPlan, StagePlan } from '../load/model.js';
 import { validatePhase } from '../drill/model.js';
 import { verifyInitialPair, verifyObservationSet } from '../drill/planning.js';
 import type { DrillPhase, DrillPlan } from '../drill/model.js';
+import { effectBudget } from '../drill/budget.js';
+import type { EffectBudget } from '../drill/budget.js';
 import { absent, canonical, ensure } from '../inputs.js';
 import { GraphRegistry } from '../topology/graph.js';
 import type { Topology } from '../topology/graph.js';
@@ -45,6 +47,7 @@ export interface Drill extends RunState {
   detail: string | null;
   envelope: Envelope;
   degraded: Envelope;
+  budget: EffectBudget | null;
   actions: Map<string, ActionHistory>;
   readback: WorkerState[];
   readbackSeq: number | null;
@@ -127,7 +130,7 @@ export class Projection {
       case 'drill.created': {
         const run: Drill = {
           id: event.plan.id, kind: 'drill', plan: event.plan, graphHash: event.graphHash,
-          phase: 'planned', detail: null, actions: new Map(), readback: [], readbackSeq: null,
+          phase: 'planned', detail: null, budget: null, actions: new Map(), readback: [], readbackSeq: null,
           aborted: false, proof: null, envelope: event.envelope, degraded: event.degraded, stages: [],
         };
         verifyInitialPair(this.topology(run), run.plan, event.envelope, event.degraded);
@@ -146,6 +149,16 @@ export class Projection {
         const run = this.drill(event.run);
         ensure(run.phase !== 'recovered' && !run.aborted, 'invalid repeated or completed abort');
         run.aborted = true;
+        break;
+      }
+      case 'drill.budget': {
+        const budget = effectBudget(event.budget);
+        const run = this.drill(budget.run);
+        ensure(run.phase === 'applying' && run.budget === null && budget.ttlMs === run.plan.ttlMs,
+          'effect budget is not eligible for this run');
+        ensure(budget.deadlineUtc === run.plan.ttlMs + budget.wallAnchorUtc,
+          'effect budget cutoff disagrees with the plan time limit');
+        run.budget = budget;
         break;
       }
       case 'drill.intent':
@@ -280,5 +293,13 @@ export function runView(run: Run) {
   return {
     kind: run.kind, id: run.id, phase: run.phase, graphHash: run.graphHash, detail: run.detail,
     aborted: run.aborted, evidence, proof: run.proof?.fingerprint ?? null,
+    budget: run.budget ? {
+      ttlMs: run.budget.ttlMs,
+      bootGeneration: run.budget.bootGeneration,
+      monotonicAnchor: run.budget.monotonicAnchor,
+      monotonicDeadline: run.budget.monotonicDeadline,
+      wallAnchorUtc: run.budget.wallAnchorUtc,
+      deadlineUtc: run.budget.deadlineUtc,
+    } : null,
   };
 }

@@ -100,8 +100,9 @@ export class Actuator {
     return state;
   }
 
-  expired(run: Drill): boolean {
-    return Array.from(run.actions.values()).some(row => row.intent.deadlineUtc <= this.clock.now());
+  earliestDeadlineUtc(run: Drill): number | null {
+    const deadlines = Array.from(run.actions.values()).map(row => row.intent.deadlineUtc);
+    return deadlines.length === 0 ? null : Math.min(...deadlines);
   }
 
   private checkObserved(durable: ActionReceipt | null, observed: ActionReceipt): void {

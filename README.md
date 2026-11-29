@@ -50,6 +50,16 @@ The stage runner accounts separately for scheduled requests, launched requests, 
 
 Fixture controls compare exact instance generation, action owner and pre-image. A local controller restart reads the worker's durable receipt before deciding whether to undo an action. A worker rotation starts a new generation and cannot authenticate old live counters. During an active drill, the effect time budget uses a monotonic clock. Recovery always resolves pending effects before sealing the new proof, including after restart. The latest pre-effect estimate and minimum protected throughput gate the local fault action.
 
+### Persistent fault time limit
+
+Each effect window journals a `drill.budget` frame before the first action. It keeps the original v1 wall-clock cutoff (`deadlineUtc`, identical to the cutoff carried by every action intent) alongside clock-generation evidence: the operating-system boot id, the monotonic anchor and the derived monotonic deadline. A restart then decides why the time limit ended from checkable evidence:
+
+- **Same boot generation.** The monotonic deadline is authoritative. Rolling the wall clock backwards cannot extend the fault budget, and a reached monotonic deadline is recorded as a normal `deadline-elapsed` expiry.
+- **Changed boot generation.** A monotonic reading from one boot cannot be compared after a reboot, so remaining fault time is unprovable. The controller reconciles and reverts the effect immediately with a distinct `boot-generation-changed` reason, never conflated with normal expiry.
+- **Legacy v1 journals.** Drills written before clock-generation evidence have no `drill.budget` frame. They keep using the original intent `deadlineUtc` wall-clock cutoff, and their instance generations and apply/revert receipts remain readable. Legacy exports are byte-for-byte unchanged.
+
+The `/v1/drills/{id}/checkpoint` resource reports the budget decision, both boot generations, the anchored and observed readings and the human-readable reason. `Clock` and `Boundary` remain injectable; the `drill.afterBudget` fault point fires once the budget is durable and before any effect.
+
 ## V1 persistence
 
 `samples/healthy`, `samples/pending` and `samples/recovered` contain controller-generated v1 fixtures. Each has a manifest, append-only hash-chained NDJSON journal and content-addressed gzip NDJSON sample blocks. The pending example is the prefix immediately after the fixture apply receipt. The recovered example adds the revert/readback, fresh traffic and sealed proof.
