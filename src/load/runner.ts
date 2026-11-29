@@ -7,12 +7,14 @@ import type { Topology } from '../topology/graph.js';
 import type { Attempt, Sample, SampleBlock, StagePlan } from './model.js';
 import { schedule } from './schedule.js';
 import { PaceFence } from './fence.js';
+import type { SendBudget } from './budget.js';
 import type { Scheduled } from './schedule.js';
 
 export class StageRunner {
   constructor(
     private readonly topology: Topology,
     private readonly fixture: FixtureFleet,
+    private readonly budget: SendBudget,
     private readonly clock: Clock = systemClock,
     private readonly boundary: Boundary = noFaults,
   ) {}
@@ -41,10 +43,22 @@ export class StageRunner {
           results[row.ordinal] = drop(row, 'concurrency');
           continue;
         }
+        if (!this.budget.tryAcquire() && !await this.budget.acquire(signal)) {
+          results[row.ordinal] = drop(row, 'aborted');
+          continue;
+        }
+        if (fence.expired()) {
+          this.budget.release();
+          results[row.ordinal] = drop(row, signal.aborted ? 'aborted' : 'lateness');
+          continue;
+        }
         fence.dispatched();
         const work = this.execute(row, plan, start, signal).then(sample => {
           results[row.ordinal] = sample;
-        }).finally(() => pending.delete(work));
+        }).finally(() => {
+          pending.delete(work);
+          this.budget.release();
+        });
         pending.add(work);
       }
       await this.boundary('load.beforeDrain', plan.run + '/' + plan.stage);

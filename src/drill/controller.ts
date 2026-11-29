@@ -8,6 +8,7 @@ import { reportFleet } from '../fixture/inspection.js';
 import { rotateDomain } from '../fixture/rotation.js';
 import { compareCounters } from '../evidence/counter-audit.js';
 import { absent, canonical, conflict, ensure, message, Serial } from '../inputs.js';
+import { SendBudget } from '../load/budget.js';
 import type { LoadPlan } from '../load/model.js';
 import { latestEvidence, runView, stageOf } from '../store/projection.js';
 import type { Drill, Run } from '../store/projection.js';
@@ -19,16 +20,25 @@ import { preflight, RunSequence } from './sequence.js';
 
 interface Flight {
   run: string;
+  fixture: string;
   done: Promise<void>;
   abort: AbortController;
 }
 
+export interface ControllerOptions {
+  clock?: Clock;
+  boundary?: Boundary;
+  sendConcurrency?: number;
+}
+
 export class Controller {
   readonly records: Repository;
+  /** One flight per fixture key: a fixture runs at most one measurement or drill. */
+  private readonly flights = new Map<string, Flight>();
   private readonly meta = new Serial();
-  private flight: Flight | undefined;
   private closing = false;
   private readonly failures = new Map<string, string>();
+  private readonly budget: SendBudget;
 
   constructor(
     readonly root: string,
@@ -36,18 +46,21 @@ export class Controller {
     repository: Repository,
     readonly clock: Clock,
     private readonly boundary: Boundary,
+    sendConcurrency = 32,
   ) {
     this.records = repository;
+    this.budget = new SendBudget(sendConcurrency);
   }
 
   static async open(
     root: string,
     fixtures: string,
-    options: {clock?: Clock; boundary?: Boundary} = {},
+    options: ControllerOptions = {},
   ): Promise<Controller> {
     const clock = options.clock ?? systemClock;
     const boundary = options.boundary ?? noFaults;
-    return new Controller(root, fixtures, await Repository.open(root, clock, boundary), clock, boundary);
+    return new Controller(root, fixtures, await Repository.open(root, clock, boundary), clock, boundary,
+      options.sendConcurrency);
   }
 
   graph(id: string, revision?: number): Topology {
@@ -59,7 +72,9 @@ export class Controller {
       format: 1,
       writer: !this.closing,
       prefix: this.records.status(),
-      active: this.flight?.run ?? null,
+      active: Array.from(this.flights.values(), flight => flight.run),
+      fixtures: Array.from(this.flights.values(), flight => ({ run: flight.run, fixture: flight.fixture })),
+      sendConcurrency: { limit: this.budget.limit, inUse: this.budget.inUse, peak: this.budget.peak },
       pending: this.records.projection.active().map(row => row.id),
     };
   }
@@ -108,8 +123,8 @@ export class Controller {
 
   provision(id: string, revision: number) {
     return this.write(async () => {
-      this.available();
       const topology = this.graph(id, revision);
+      this.idle(topology);
       const fixture = await FixtureFleet.start(this.fixturePath(topology), topology);
       return { graphHash: fixture.topologyHash, workers: await fixture.states() };
     });
@@ -117,16 +132,17 @@ export class Controller {
 
   rotateFixture(id: string, revision: number, domain: string) {
     return this.write(async () => {
-      this.available();
       const topology = this.graph(id, revision);
+      this.idle(topology);
       return rotateDomain(this.fixturePath(topology), topology, domain);
     });
   }
 
   stopFixture(id: string, revision: number) {
     return this.write(async () => {
-      this.available();
-      await stopFleet(this.fixturePath(this.graph(id, revision)));
+      const topology = this.graph(id, revision);
+      this.idle(topology);
+      await stopFleet(this.fixturePath(topology));
       return { stopped: true };
     });
   }
@@ -148,16 +164,16 @@ export class Controller {
       if (prior) {
         return this.repeat(prior, 'load', plan);
       }
-      this.available();
       const topology = this.graph(plan.graph, plan.revision);
       for (const share of plan.shares) {
         topology.entry(share.entry);
       }
+      this.idle(topology);
       const fleet = await this.fleet(topology);
       await fleet.verifyRegistry();
       await this.records.append({ kind: 'load.created', plan, graphHash: topology.hash });
       const run = this.records.projection.selected(plan.id);
-      this.launch(run.id, async signal => {
+      this.launch(run.id, topology, async signal => {
         await this.sequence(topology, fleet).stage(run, 'standalone', plan, signal);
       });
       return this.run(plan.id);
@@ -170,13 +186,13 @@ export class Controller {
       if (prior) {
         return this.repeat(prior, 'drill', plan);
       }
-      this.available();
       const topology = this.graph(plan.graph, plan.revision);
+      this.idle(topology);
       const fleet = await this.fleet(topology);
       const { envelope, degraded } = await preflight(topology, fleet, plan);
       await this.records.append({ kind: 'drill.created', plan, graphHash: topology.hash, envelope, degraded });
       const run = this.records.projection.drill(plan.id);
-      this.launch(run.id, signal => this.sequence(topology, fleet).startRun(run, signal, current => this.finish(current)));
+      this.launch(run.id, topology, signal => this.sequence(topology, fleet).startRun(run, signal, current => this.finish(current)));
       return this.run(run.id);
     });
   }
@@ -190,10 +206,11 @@ export class Controller {
       if (!run.aborted) {
         await this.records.append({ kind: 'drill.abort', run: id });
       }
-      if (this.flight?.run === id) {
-        this.flight.abort.abort(new Error('drill aborted by operator'));
-      } else if (!this.flight && run.actions.size > 0) {
-        await this.resume(run);
+      const flight = this.flights.get(this.fixtureKey(this.records.projection.topology(run)));
+      if (flight?.run === id) {
+        flight.abort.abort(new Error('drill aborted by operator'));
+      } else if (run.actions.size > 0) {
+        await this.resume(run, false);
       }
       return this.run(id);
     });
@@ -201,24 +218,44 @@ export class Controller {
 
   reconcileRun(id?: string) {
     return this.write(async () => {
-      if (this.flight) {
-        if (id !== undefined && this.flight.run === id) {
-          return this.run(id);
+      if (id !== undefined) {
+        const selected = this.records.projection.selected(id);
+        const running = this.flights.get(this.fixtureKey(this.records.projection.topology(selected)));
+        if (running) {
+          if (running.run !== selected.id) {
+            conflict('another operation is in progress on this fixture');
+          }
+          return this.run(selected.id);
         }
-        conflict('another operation is in progress');
+        await this.resume(selected, true);
+        return this.run(selected.id);
       }
-      const selected = id === undefined ? this.records.projection.active()[0] : this.records.projection.selected(id);
-      if (!selected) {
+      const active = this.records.projection.active();
+      if (active.length === 0) {
         return { idle: true as const };
       }
-      await this.resume(selected);
-      return this.run(selected.id);
+      // Resume one unfinished run per fixture; separate fixtures recover in parallel.
+      const resumed: Run[] = [];
+      for (const selected of active) {
+        const key = this.fixtureKey(this.records.projection.topology(selected));
+        if (resumed.some(run => this.fixtureKey(this.records.projection.topology(run)) === key)) {
+          continue;
+        }
+        if (this.flights.has(key)) {
+          continue;
+        }
+        if (await this.resume(selected, true)) {
+          resumed.push(selected);
+        }
+      }
+      const oldest = resumed[0] ?? active[0]!;
+      return this.run(oldest.id);
     });
   }
 
   async awaitSettled(id: string): Promise<void> {
-    const flight = this.flight;
-    if (flight?.run === id) {
+    const flight = Array.from(this.flights.values()).find(row => row.run === id);
+    if (flight) {
       await flight.done;
     }
     const failure = this.failures.get(id);
@@ -230,33 +267,39 @@ export class Controller {
   async close(): Promise<void> {
     await this.meta.run(async () => {
       this.closing = true;
-      this.flight?.abort.abort(new Error('controller shutting down'));
+      for (const flight of this.flights.values()) {
+        flight.abort.abort(new Error('controller shutting down'));
+      }
     });
-    await this.flight?.done;
+    await Promise.all(Array.from(this.flights.values(), flight => flight.done));
     await this.records.close();
   }
 
-  private async resume(run: Run): Promise<void> {
+  private async resume(run: Run, exclusive: boolean): Promise<boolean> {
     if (run.kind === 'drill' && (run.phase === 'recovered' || (run.phase === 'blocked' && run.actions.size === 0))) {
-      return;
+      return false;
     }
     if (run.kind === 'load' && latestEvidence(run, 'standalone')) {
-      return;
+      return false;
     }
     const topology = this.records.projection.topology(run);
+    if (exclusive) {
+      this.idle(topology, run.id);
+    }
     const fleet = await this.fleet(topology);
     const sequence = this.sequence(topology, fleet);
-    this.launch(run.id, async signal => {
+    this.launch(run.id, topology, async signal => {
       if (run.kind === 'load') {
         await sequence.stage(run, 'standalone', run.plan, signal);
       } else {
         await sequence.reconcileRun(run, current => this.finish(current));
       }
     });
+    return true;
   }
 
   private sequence(topology: Topology, fleet: FixtureFleet): RunSequence {
-    return new RunSequence(this.records, topology, fleet, this.clock, this.boundary);
+    return new RunSequence(this.records, topology, fleet, this.budget, this.clock, this.boundary);
   }
 
   private finish(run: Drill): Promise<void> {
@@ -283,29 +326,37 @@ export class Controller {
     return this.run(prior.id);
   }
 
-  private launch(run: string, next: (signal: AbortSignal) => Promise<void>): void {
-    ensure(!this.flight, 'another workload is already running');
+  private launch(run: string, topology: Topology, next: (signal: AbortSignal) => Promise<void>): void {
+    const key = this.fixtureKey(topology);
+    ensure(!this.flights.has(key), 'another workload is already running on this fixture');
     const abort = new AbortController();
     this.failures.delete(run);
     const done = Promise.resolve().then(() => next(abort.signal)).catch((error: unknown) => {
       this.failures.set(run, message(error));
     }).finally(() => {
-      this.flight = undefined;
+      this.flights.delete(key);
     });
-    this.flight = { run, abort, done };
+    this.flights.set(key, { run, fixture: key, abort, done });
   }
 
-  private available(): void {
-    if (this.flight) {
+  /** Reject work that targets a fixture which is busy or leaves an unfinished run behind. */
+  private idle(topology: Topology, except?: string): void {
+    const key = this.fixtureKey(topology);
+    if (this.flights.has(key)) {
       conflict('another fixture workload is in-flight');
     }
-    if (this.records.projection.active().length > 0) {
+    if (this.records.projection.active().some(run => run.id !== except &&
+      this.fixtureKey(this.records.projection.topology(run)) === key)) {
       conflict('reconcile the unfinished workload before starting a new one');
     }
   }
 
+  private fixtureKey(topology: Topology): string {
+    return topology.hash.slice(0, 20);
+  }
+
   fixturePath(topology: Topology): string {
-    return join(this.fixtures, topology.hash.slice(0, 20));
+    return join(this.fixtures, this.fixtureKey(topology));
   }
 
   private async fleet(topology: Topology): Promise<FixtureFleet> {

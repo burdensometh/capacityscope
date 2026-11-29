@@ -17,6 +17,8 @@ The demo starts two Linux processes for the `core` and `risk` fixture domains, c
 
 Configuration binds the command API to loopback. Its relative paths are resolved beside the configuration file. Use a private local instance. Workers use separate loopback listeners plus private Unix control sockets. Graph revisions, entry IDs and worker routing come from the local controller and fixture registry. Users submit registered fixture entry IDs. HTTP redirection and arbitrary target URLs are unavailable. Pressing Ctrl-C closes the controller; use the admin endpoint to stop the fixture fleet after the run. Keep the fixture parent directory path short enough for Unix socket names.
 
+Different fixture directories (distinct graph revisions or graph IDs) can run measurements and drills in parallel. Each fixture still admits only one measurement or drill at a time, and re-submitting a run ID returns the original run or a conflict when its input differs. Every running stage draws in-flight requests from one shared `sendConcurrency` ceiling (default 32, set beside the other configuration fields), so a stalled run on one fixture leaves the remaining allowance to the others. `GET /v1/status` reports the active runs, their fixture keys, and the shared send-concurrency limit, current use and peak. Aborting or restarting one run only reconciles that run's fixture stages and records; a result sealed on another fixture stays readable.
+
 Graph registration, estimates and runs use `application/json`. The v1 sample journals also contain a real input graph. The helper in `scripts/scenario.mjs` shows the exact form for a programmatic caller.
 
 | Method and path | Result |

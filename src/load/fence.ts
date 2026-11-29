@@ -48,6 +48,11 @@ export class PaceFence {
     this.permittedAt = this.clock.monotonic();
   }
 
+  /** True once the wall-clock budget for the planned schedule has elapsed. */
+  expired(): boolean {
+    return this.clock.monotonic() > this.deadline;
+  }
+
   elapsed(): number {
     return Math.max(0, Math.round(this.clock.monotonic() - this.start));
   }

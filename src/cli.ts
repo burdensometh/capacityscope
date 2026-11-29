@@ -28,19 +28,21 @@ interface Config {
   fixtures: string;
   port: number;
   reconcile: boolean;
+  sendConcurrency: number;
 }
 
 async function config(file?: string): Promise<Config> {
   const path = file === undefined ? undefined : resolve(file);
   const base = path === undefined ? process.cwd() : dirname(path);
   const raw = path === undefined ? {} : object(JSON.parse(await readFile(path, 'utf8')), 'configuration');
-  fields(raw, ['data', 'fixtures', 'port', 'reconcile']);
+  fields(raw, ['data', 'fixtures', 'port', 'reconcile', 'sendConcurrency']);
   ensure(raw.reconcile === undefined || typeof raw.reconcile === 'boolean', 'reconcile must be a boolean');
   return {
     data: resolve(base, text(raw.data ?? 'var/controller', 'data directory', 512)),
     fixtures: resolve(base, text(raw.fixtures ?? 'var/fixtures', 'fixtures directory', 512)),
     port: integer(raw.port ?? 8680, 'port', 0, 65535),
     reconcile: raw.reconcile === undefined ? true : raw.reconcile,
+    sendConcurrency: integer(raw.sendConcurrency ?? 32, 'send concurrency', 1, 64),
   };
 }
 
@@ -89,7 +91,7 @@ function out(input: unknown): void {
 }
 
 async function serve(settings: Config): Promise<void> {
-  const controller = await Controller.open(settings.data, settings.fixtures);
+  const controller = await Controller.open(settings.data, settings.fixtures, {sendConcurrency: settings.sendConcurrency});
   try {
     if (settings.reconcile) {
       await controller.reconcileRun().catch((error: unknown) => {

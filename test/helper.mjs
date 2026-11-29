@@ -11,22 +11,25 @@ export async function setup(t, options = {}, live = true) {
   const fixtures = join(path,'f');
   let controller = await Controller.open(root,fixtures,options);
   let fixturePath;
+  const fleets = new Set();
   t.after(async () => {
     await controller.close();
-    if (fixturePath) await stopFleet(fixturePath);
+    for (const fleet of fleets) await stopFleet(fleet).catch(() => undefined);
     await rm(path,{recursive:true,force:true});
   });
   await controller.publishGraph(graph());
   if (live) {
     await controller.provision('checkout',1);
     fixturePath = controller.fixturePath(controller.graph('checkout'));
+    fleets.add(fixturePath);
   }
   return {
-    path,root,fixtures,fixturePath,
+    path,root,fixtures,fixturePath,fleets,
     get controller(){ return controller; },
     async provision() {
       await controller.provision('checkout',1);
       fixturePath = controller.fixturePath(controller.graph('checkout'));
+      fleets.add(fixturePath);
     },
     async reopen(next = {}) {
       await controller.close();

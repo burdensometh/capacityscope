@@ -5,6 +5,7 @@ import { successPpm } from '../evidence/report.js';
 import type { EvidenceBundle } from '../evidence/model.js';
 import { compactProbe, maxRate } from '../load/model.js';
 import type { LoadRecipe, StagePlan } from '../load/model.js';
+import type { SendBudget } from '../load/budget.js';
 import { StageRunner } from '../load/runner.js';
 import type { FixtureFleet } from '../fixture/setup.js';
 import { ensure, message } from '../inputs.js';
@@ -50,10 +51,11 @@ export class RunSequence {
     private readonly repository: Repository,
     private readonly topology: Topology,
     private readonly fleet: FixtureFleet,
+    private readonly budget: SendBudget,
     private readonly clock: Clock,
     private readonly boundary: Boundary,
   ) {
-    this.runner = new StageRunner(topology, fleet, clock, boundary);
+    this.runner = new StageRunner(topology, fleet, budget, clock, boundary);
     this.actuator = new Actuator(repository, fleet, clock, boundary);
   }
 
