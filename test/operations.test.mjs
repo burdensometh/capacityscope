@@ -85,7 +85,7 @@ test('drain barrier prevents action during baseline and abort cannot leave a hal
   assert.equal((await call('drills/locked/actions')).applied,0);
 });
 
-test('completed stage calibrates coefficients only for its original graph and entry',async t=>{
+test('completed stage calibrates its original graph and an identical later revision',async t=>{
   const f=await setup(t);
   const call=await makeApi(t,f.controller);
   await call('load-runs',load('observed'),202);
@@ -95,8 +95,66 @@ test('completed stage calibrates coefficients only for its original graph and en
   const query={graph:'checkout',revision:1,shares:options().shares,offered:6,calibration:{run:'observed',stage:stage.stage}};
   const result=await call('estimates',query);
   assert.equal(result.calibration,stage.fingerprint);
+  assert.equal(result.transfer,undefined);
   await call('graphs',{...graph(),revision:2});
-  await call('estimates',{...query,revision:2},400);
+  const carried=await call('estimates',{...query,revision:2});
+  assert.equal(carried.calibration,stage.fingerprint);
+  assert.equal(carried.transfer.source.run,'observed');
+  assert.equal(carried.transfer.source.stage,stage.stage);
+  assert.equal(carried.transfer.source.revision,1);
+  assert.equal(carried.transfer.source.graphHash,result.graphHash);
+  assert.equal(carried.transfer.source.evidence,stage.fingerprint);
+  assert.equal(carried.transfer.source.estimate,stage.estimate);
+  assert.equal(carried.transfer.target.revision,2);
+  assert.equal(carried.transfer.target.graphHash,carried.graphHash);
+  assert.ok(carried.transfer.edges.every(row=>row.adopted&&row.coefficientSource==='measured'));
+  assert.deepEqual(carried.transfer.dropped,[]);
+  assert.deepEqual(carried.rows,result.rows);
+});
+
+test('verified load evidence calibrates only comparable edges of a revised graph',async t=>{
+  const f=await setup(t);
+  const call=await makeApi(t,f.controller);
+  await call('load-runs',load('observed'),202);
+  await f.controller.awaitSettled('observed');
+  const stage=(await call('load-runs/observed/evidence')).stages[0];
+  const calibration={run:'observed',stage:stage.stage};
+  const shares=options().shares;
+
+  const capacity={...graph(),revision:2};
+  capacity.instances=capacity.instances.map(row=>row.id==='cache-b'?{...row,rate:100}:row);
+  await call('graphs',capacity);
+  const rerated=await call('estimates',{graph:'checkout',revision:2,shares,offered:6,calibration});
+  assert.ok(rerated.transfer.edges.every(row=>row.adopted));
+  assert.deepEqual(rerated.rows.find(row=>row.service==='cache').effective,{numerator:'100',denominator:'1'});
+
+  const contract={...graph(),revision:3};
+  contract.edges=contract.edges.map(row=>row.id==='quote'?{...row,coefficient:'0.5'}:row);
+  await call('graphs',contract);
+  const changed=await call('estimates',{graph:'checkout',revision:3,shares,offered:6,calibration});
+  const quote=changed.transfer.edges.find(row=>row.edge==='quote');
+  assert.equal(quote.adopted,false);
+  assert.equal(quote.coefficientSource,'declared');
+  assert.equal(quote.reason,'contract-changed');
+  assert.equal(changed.transfer.edges.filter(row=>row.adopted).length,3);
+  assert.deepEqual(changed.rows.find(row=>row.service==='price').required,{numerator:'3',denominator:'1'});
+
+  const reshaped={...graph(),revision:4};
+  reshaped.edges=reshaped.edges
+    .filter(row=>row.id!=='catalog-cache')
+    .map(row=>row.id==='catalog'?{...row,to:'cheap'}:row)
+    .map(row=>row.id==='price-cache'?{...row,class:'batch'}:row);
+  await call('graphs',reshaped);
+  const moved=await call('estimates',{graph:'checkout',revision:4,shares,offered:6,calibration});
+  const byEdge=Object.fromEntries(moved.transfer.edges.map(row=>[row.edge,row]));
+  assert.equal(byEdge['quote'].adopted,true);
+  assert.equal(byEdge['catalog'].reason,'endpoint-changed');
+  assert.equal(byEdge['price-cache'].reason,'class-changed');
+  assert.deepEqual(moved.transfer.dropped,[{edge:'catalog-cache',class:'interactive',calls:3,parents:3,reason:'edge-removed'}]);
+
+  await call('graphs',{...graph(),id:'orders',revision:1});
+  const foreign=await call('estimates',{graph:'orders',revision:1,shares,offered:6,calibration},400);
+  assert.match(foreign.message,/different graph/);
 });
 
 test('blocked degraded evidence does not replace a successful recovery proof',async t=>{

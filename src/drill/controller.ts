@@ -3,6 +3,7 @@ import { noFaults, systemClock } from '../clock.js';
 import type { Boundary, Clock } from '../clock.js';
 import { estimate } from '../capacity/envelope.js';
 import { calibration } from '../evidence/report.js';
+import { transferCalibration } from '../evidence/transfer.js';
 import { FixtureFleet, stopFleet } from '../fixture/setup.js';
 import { reportFleet } from '../fixture/inspection.js';
 import { rotateDomain } from '../fixture/rotation.js';
@@ -136,10 +137,19 @@ export class Controller {
     if (!observed) {
       return estimate(topology, input);
     }
-    const selected = stageOf(this.records.projection.selected(observed.run), observed.stage);
+    const run = this.records.projection.selected(observed.run);
+    const selected = stageOf(run, observed.stage);
     ensure(selected.ref && selected.evidence, 'calibration stage does not have a confirmed sample block');
     const block = await this.records.blocks.read(selected.ref);
-    return estimate(topology, input, [], calibration(topology, selected.evidence, block));
+    const source = this.records.projection.topology(run);
+    const measured = calibration(source, selected.evidence, block);
+    if (source.hash === topology.hash) {
+      return estimate(topology, input, [], measured);
+    }
+    const transfer = transferCalibration(source, topology, measured, {
+      run: run.id, stage: selected.plan.stage, estimate: selected.evidence.estimate,
+    });
+    return { ...estimate(topology, input, [], transfer.calibration), transfer: transfer.report };
   }
 
   startLoad(plan: LoadPlan) {
