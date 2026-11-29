@@ -1,4 +1,5 @@
 import { Ratio } from '../capacity/rational.js';
+import type { Fraction } from '../capacity/rational.js';
 import { ensure, fields, identifier, integer, list, object, text, unique } from '../inputs.js';
 
 export interface Service {
@@ -18,7 +19,8 @@ export interface CallEdge {
   from: string;
   to: string;
   class: string;
-  coefficient: string;
+  coefficient?: string;
+  fraction?: Fraction;
   fallback: string | null;
 }
 
@@ -71,15 +73,44 @@ function instance(value: unknown): Instance {
 
 function edge(value: unknown): CallEdge {
   const row = object(value, 'edge');
-  fields(row, ['id', 'from', 'to', 'class', 'coefficient', 'fallback']);
-  const coefficient = text(row.coefficient, 'coefficient', 16);
-  ensure(Ratio.decimal(coefficient).compare(Ratio.whole(16)) <= 0, 'call coefficient exceeds 16');
+  fields(row, ['id', 'from', 'to', 'class', 'coefficient', 'fraction', 'fallback']);
+  ensure(row.coefficient !== undefined || row.fraction !== undefined, 'edge requires a coefficient or fraction');
+  const coefficient = row.coefficient === undefined || row.coefficient === null
+    ? undefined
+    : text(row.coefficient, 'coefficient', 16);
+  let fraction: Fraction | undefined;
+  if (row.fraction !== undefined && row.fraction !== null) {
+    const raw = object(row.fraction, 'edge fraction');
+    fields(raw, ['numerator', 'denominator']);
+    fraction = {
+      numerator: integer(raw.numerator, 'fraction numerator', 0, 1_000_000_000),
+      denominator: integer(raw.denominator, 'fraction denominator', 1, 1_000_000_000),
+    };
+  }
+  const limit = Ratio.whole(16);
+  if (coefficient !== undefined) {
+    ensure(Ratio.decimal(coefficient).compare(limit) <= 0, 'call coefficient exceeds 16');
+  }
+  if (fraction !== undefined) {
+    ensure(Ratio.fraction(BigInt(fraction.numerator), BigInt(fraction.denominator)).compare(limit) <= 0,
+      'call fraction exceeds 16');
+  }
+  if (coefficient !== undefined && fraction !== undefined) {
+    ensure(Ratio.decimal(coefficient).compare(Ratio.fraction(BigInt(fraction.numerator), BigInt(fraction.denominator))) === 0,
+      'edge coefficient and fraction disagree');
+  }
+  const parsed = fraction !== undefined
+    ? Ratio.fraction(BigInt(fraction.numerator), BigInt(fraction.denominator))
+    : Ratio.decimal(coefficient!);
+  const canonical: Fraction = { numerator: Number(parsed.n), denominator: Number(parsed.d) };
   return {
     id: identifier(row.id, 'edge id'),
     from: identifier(row.from, 'caller'),
     to: identifier(row.to, 'callee'),
     class: identifier(row.class, 'request class'),
-    coefficient,
+    ...(fraction === undefined
+      ? { coefficient }
+      : { fraction: canonical }),
     fallback: row.fallback == null ? null : identifier(row.fallback, 'fallback service'),
   };
 }
@@ -92,6 +123,13 @@ function entry(value: unknown): Entry {
     service: identifier(row.service, 'entry service'),
     class: identifier(row.class, 'request class'),
   };
+}
+
+export function edgeRatio(edge: CallEdge): Ratio {
+  if (edge.fraction) {
+    return Ratio.fraction(BigInt(edge.fraction.numerator), BigInt(edge.fraction.denominator));
+  }
+  return Ratio.decimal(edge.coefficient!);
 }
 
 export function graphRevision(value: unknown): GraphRevision {

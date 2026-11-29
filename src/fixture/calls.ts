@@ -121,7 +121,7 @@ async function callEdge(
   signal: AbortSignal,
 ): Promise<CallResult> {
   const visits: Visit[] = [];
-  const count = callCount(edge.coefficient, request, edge.id);
+  const count = callCount(edge, request);
   let ok = true;
   for (let index = 0; index < count; index += 1) {
     if (signal.aborted || visits.length >= 256) {

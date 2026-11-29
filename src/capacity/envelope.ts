@@ -1,5 +1,6 @@
 import { ensure, fingerprint, key, order } from '../inputs.js';
 import type { Topology } from '../topology/graph.js';
+import { edgeRatio } from '../topology/model.js';
 import type { EntryShare, EstimateInput } from '../topology/model.js';
 import { fromExact, Ratio, ZERO } from './rational.js';
 import type { Exact } from './rational.js';
@@ -123,7 +124,7 @@ export function estimate(
       if (!count) {
         continue;
       }
-      const coefficient = coefficients.get(key(edge.id, edge.class)) ?? Ratio.decimal(edge.coefficient);
+      const coefficient = coefficients.get(key(edge.id, edge.class)) ?? edgeRatio(edge);
       const target = (available.get(edge.to)?.n ?? 0n) > 0n ? edge.to : edge.fallback ?? edge.to;
       addVisit(target, edge.class, count.multiply(coefficient));
     }

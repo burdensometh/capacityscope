@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { localRpc } from '../http-io.js';
 import { absent, conflict, ensure, fingerprint, order } from '../inputs.js';
 import type { Topology } from '../topology/graph.js';
-import { graphRevision } from '../topology/model.js';
+import { edgeRatio, graphRevision } from '../topology/model.js';
 import type { GraphRevision } from '../topology/model.js';
 import { atomicWrite, syncFolder } from '../store/atomic.js';
 import { systemClock } from '../clock.js';
@@ -67,7 +67,7 @@ export function validateLocalFixture(topology: Topology): void {
       const primary = breadth.get(edge.to)! + (topology.byService.get(edge.to)?.length ?? 0);
       const fallback = edge.fallback === null ? 0 : breadth.get(edge.fallback)! +
         (topology.byService.get(edge.fallback)?.length ?? 0);
-      const total = (perKind.get(edge.class) ?? 0) + Math.ceil(Number(edge.coefficient)) * (primary + fallback);
+      const total = (perKind.get(edge.class) ?? 0) + Number(edgeRatio(edge).ceil()) * (primary + fallback);
       ensure(total < 200, 'fixture request fanout exceeds local execution limit');
       perKind.set(edge.class, total);
     }

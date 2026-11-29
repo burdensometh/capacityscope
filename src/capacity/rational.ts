@@ -32,6 +32,10 @@ export class Ratio {
     return new Ratio(BigInt(whole! + decimals), 10n ** BigInt(decimals.length));
   }
 
+  static fraction(numerator: bigint, denominator: bigint): Ratio {
+    return new Ratio(numerator, denominator);
+  }
+
   add(other: Ratio): Ratio {
     return new Ratio(this.n * other.d + other.n * this.d, this.d * other.d);
   }
@@ -54,6 +58,13 @@ export class Ratio {
     return difference < 0n ? -1 : difference > 0n ? 1 : 0;
   }
 
+  ceil(): bigint {
+    if (this.n <= 0n) {
+      return this.n / this.d;
+    }
+    return (this.n + this.d - 1n) / this.d;
+  }
+
   json(): Exact {
     return { numerator: this.n.toString(), denominator: this.d.toString() };
   }
@@ -62,6 +73,11 @@ export class Ratio {
 export interface Exact {
   numerator: string;
   denominator: string;
+}
+
+export interface Fraction {
+  numerator: number;
+  denominator: number;
 }
 
 export const ZERO = Ratio.whole(0);

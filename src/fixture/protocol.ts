@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ensure, fields, identifier, integer, list, object, oneOf, text } from '../inputs.js';
+import type { CallEdge } from '../topology/model.js';
 
 export interface WorkerState {
   instance: string;
@@ -115,11 +116,24 @@ export function entropy(text: string): bigint {
   return createHash('sha256').update(text).digest().readBigUInt64LE();
 }
 
-export function callCount(coefficient: string, request: WorkRequest, edge: string): number {
-  const [whole, fraction] = coefficient.split('.');
-  if (fraction === undefined || Number(fraction) === 0) {
+function edgeEntropy(request: WorkRequest, edge: string): bigint {
+  return entropy(JSON.stringify([request.request, request.path, edge]));
+}
+
+export function callCount(edge: CallEdge, request: WorkRequest): number {
+  const fraction = edge.fraction;
+  if (fraction !== undefined) {
+    const { numerator, denominator } = fraction;
+    const whole = Math.floor(numerator / denominator);
+    const remainder = numerator % denominator;
+    const draw = edgeEntropy(request, edge.id) % BigInt(denominator);
+    return whole + (draw < BigInt(remainder) ? 1 : 0);
+  }
+  const coefficient = edge.coefficient!;
+  const [whole, part] = coefficient.split('.');
+  if (part === undefined || Number(part) === 0) {
     return Number(whole);
   }
-  const n = entropy(JSON.stringify([request.request, request.path, edge])) % 1_000_000n;
-  return Number(whole) + (n < BigInt(fraction.padEnd(6, '0')) ? 1 : 0);
+  const n = edgeEntropy(request, edge.id) % 1_000_000n;
+  return Number(whole) + (n < BigInt(part.padEnd(6, '0')) ? 1 : 0);
 }
