@@ -1,11 +1,13 @@
 import { absent, conflict, ensure, fingerprint, order } from '../inputs.js';
-import type { CallEdge, Entry, GraphRevision, Instance } from './model.js';
+import type { CallEdge, Entry, GraphRevision, Instance, Pool } from './model.js';
 
 export class Topology {
   readonly hash: string;
   readonly services: Map<string, number>;
   readonly instances: Map<string, Instance>;
   readonly entries: Map<string, Entry>;
+  readonly pools = new Map<string, Pool>();
+  readonly poolOfService = new Map<string, string>();
   readonly byService = new Map<string, Instance[]>();
   readonly byDomain = new Map<string, Instance[]>();
   readonly outgoing = new Map<string, CallEdge[]>();
@@ -32,6 +34,12 @@ export class Topology {
         ensure(row.fallback !== row.to, 'fallback must differ from primary');
       }
       group(this.outgoing, row.from, row);
+    }
+    for (const row of graph.pools ?? []) {
+      this.pools.set(row.id, row);
+      for (const service of row.services) {
+        this.poolOfService.set(service, row.id);
+      }
     }
     this.ordered = this.topologicalOrder();
   }

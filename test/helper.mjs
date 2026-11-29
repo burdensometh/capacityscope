@@ -5,7 +5,7 @@ import { Controller } from '../dist/drill/controller.js';
 import { stopFleet } from '../dist/fixture/setup.js';
 import { graph } from '../scripts/scenario.mjs';
 
-export async function setup(t, options = {}, live = true) {
+export async function setup(t, options = {}, live = true, draft = graph()) {
   const path = await mkdtemp(join(tmpdir(), 'scope-test-'));
   const root = join(path,'db');
   const fixtures = join(path,'f');
@@ -16,7 +16,7 @@ export async function setup(t, options = {}, live = true) {
     if (fixturePath) await stopFleet(fixturePath);
     await rm(path,{recursive:true,force:true});
   });
-  await controller.publishGraph(graph());
+  await controller.publishGraph(draft);
   if (live) {
     await controller.provision('checkout',1);
     fixturePath = controller.fixturePath(controller.graph('checkout'));

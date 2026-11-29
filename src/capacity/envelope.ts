@@ -26,6 +26,17 @@ export interface DependencyRow {
   maxEntryRate: Exact | null;
   classVisits: {class: string; perEntry: Exact}[];
   disabled: string[];
+  pool?: string;
+}
+
+export interface PoolRow {
+  pool: string;
+  services: string[];
+  effective: Exact;
+  required: Exact;
+  headroom: Exact;
+  maxEntryRate: Exact | null;
+  disabled: string[];
 }
 
 export interface Envelope {
@@ -42,6 +53,7 @@ export interface Envelope {
   maxEntryRate: Exact | null;
   exploredEdges: number;
   rows: DependencyRow[];
+  pools?: PoolRow[];
   fingerprint: string;
 }
 
@@ -129,34 +141,97 @@ export function estimate(
     }
   }
 
+  // A shared pool is a single supply. Its workers are counted once: every member
+  // dependency draws on the same effective rate, the same failed/removed workers,
+  // and the same headroom, while each dependency keeps its own demand figures.
+  const pooled = topology.pools.size > 0;
+  const members = new Map<string, string[]>();
+  for (const service of Array.from(topology.services.keys()).sort(order)) {
+    const id = topology.poolOfService.get(service) ?? service;
+    const rows = members.get(id) ?? [];
+    rows.push(service);
+    members.set(id, rows);
+  }
+  const unitEffective = new Map<string, Ratio>();
+  const unitVisits = new Map<string, Ratio>();
+  const unitDisabled = new Map<string, string[]>();
+  for (const [unit, services] of members) {
+    let effective = ZERO;
+    let visits = ZERO;
+    const disabled: string[] = [];
+    for (const service of services) {
+      effective = effective.add(available.get(service) ?? ZERO);
+      visits = visits.add(perServiceVisits(perService, service));
+      disabled.push(...(remaining.get(service) ?? []));
+    }
+    unitEffective.set(unit, effective);
+    unitVisits.set(unit, visits);
+    unitDisabled.set(unit, disabled.sort(order));
+  }
+
   const limiting: string[] = [];
   let max: Ratio | undefined;
+  for (const unit of Array.from(members.keys()).sort(order)) {
+    const visits = unitVisits.get(unit) ?? ZERO;
+    if (visits.n === 0n) {
+      continue;
+    }
+    const limit = (unitEffective.get(unit) ?? ZERO).divide(visits);
+    if (!max || limit.compare(max) <= 0) {
+      if (!max || limit.compare(max) < 0) {
+        max = limit;
+        limiting.length = 0;
+      }
+      limiting.push(unit);
+    }
+  }
+
   const offered = Ratio.whole(input.offered);
   const rows = Array.from(topology.services.keys()).sort(order).map(service => {
     const classes = Array.from(perService.get(service) ?? []).sort(([a], [b]) => order(a, b));
     const visits = classes.reduce((acc, [, n]) => acc.add(n), ZERO);
-    const effective = available.get(service) ?? ZERO;
+    const pool = topology.poolOfService.get(service);
+    // Pool members see the same once-counted shared supply. Their demand stays
+    // separate, and the shared limit applies to each of them.
+    const effective = pool === undefined ? available.get(service) ?? ZERO : unitEffective.get(pool) ?? ZERO;
     const required = visits.multiply(offered);
-    const maxEntryRate = visits.n === 0n ? null : effective.divide(visits);
-    if (maxEntryRate && (!max || maxEntryRate.compare(max) <= 0)) {
-      if (!max || maxEntryRate.compare(max) < 0) {
-        max = maxEntryRate;
-        limiting.length = 0;
-      }
-      limiting.push(service);
-    }
+    const sharedVisits = pool === undefined ? visits : unitVisits.get(pool) ?? ZERO;
+    const sharedRequired = sharedVisits.multiply(offered);
+    const maxEntryRate = sharedVisits.n === 0n ? null : effective.divide(sharedVisits);
     return {
       service,
       unitDemandPerEntry: visits.json(),
       entryTraffic: (incoming.get(service) ?? ZERO).multiply(offered).json(),
       required: required.json(),
       effective: effective.json(),
-      headroom: effective.subtract(required).json(),
+      headroom: effective.subtract(sharedRequired).json(),
       maxEntryRate: maxEntryRate?.json() ?? null,
       classVisits: classes.map(([kind, count]) => ({ class: kind, perEntry: count.json() })),
       disabled: (remaining.get(service) ?? []).sort(order),
+      ...(pool === undefined ? {} : { pool }),
     };
   });
+  const poolRows: PoolRow[] = [];
+  if (pooled) {
+    for (const [unit, services] of members) {
+      if (!topology.pools.has(unit)) {
+        continue;
+      }
+      const effective = unitEffective.get(unit) ?? ZERO;
+      const visits = unitVisits.get(unit) ?? ZERO;
+      const required = visits.multiply(offered);
+      poolRows.push({
+        pool: unit,
+        services: [...services].sort(order),
+        effective: effective.json(),
+        required: required.json(),
+        headroom: effective.subtract(required).json(),
+        maxEntryRate: visits.n === 0n ? null : effective.divide(visits).json(),
+        disabled: unitDisabled.get(unit) ?? [],
+      });
+    }
+    poolRows.sort((a, b) => order(a.pool, b.pool));
+  }
   const entryRate = max as Ratio | undefined;
   const output: Omit<Envelope, 'fingerprint'> = {
     fmt: 1,
@@ -172,8 +247,13 @@ export function estimate(
     maxEntryRate: entryRate?.json() ?? null,
     exploredEdges,
     rows,
+    ...(pooled ? { pools: poolRows } : {}),
   };
   return { ...output, fingerprint: fingerprint('capacityscope/envelope/v1', output) };
+}
+
+function perServiceVisits(perService: Map<string, Map<string, Ratio>>, service: string): Ratio {
+  return Array.from(perService.get(service) ?? []).reduce((acc, [, n]) => acc.add(n), ZERO);
 }
 
 export function allows(envelope: Envelope, targetRate: number): boolean {

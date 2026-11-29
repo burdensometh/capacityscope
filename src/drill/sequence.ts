@@ -14,6 +14,7 @@ import type { Repository } from '../store/repository.js';
 import type { Topology } from '../topology/graph.js';
 import { Actuator, capacityViews, targetsFor } from './actuator.js';
 import type { ChangeTarget } from './actuator.js';
+import { verifyProtectedPools } from './planning.js';
 import type { DrillPhase, DrillPlan } from './model.js';
 
 export interface Preflight {
@@ -39,6 +40,10 @@ export async function preflight(topology: Topology, fleet: FixtureFleet, plan: D
   }, evidence);
   ensure(allows(envelope, rate), 'baseline estimate cannot sustain planned load');
   ensure(allows(degraded, plan.minRate), 'degraded estimate falls below protected rate');
+  // Check the shared pool before any fault action runs, and again on the
+  // projected degraded state so a pool that a fault drains stops the drill.
+  verifyProtectedPools(envelope, plan.minRate);
+  verifyProtectedPools(degraded, plan.minRate);
   return { envelope, degraded, targets };
 }
 

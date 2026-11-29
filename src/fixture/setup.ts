@@ -59,7 +59,8 @@ export function controlPath(root: string, domain: string): string {
 
 export function validateLocalFixture(topology: Topology): void {
   ensure(topology.graph.services.length <= 32 && topology.graph.instances.length <= 96 &&
-    topology.byDomain.size <= 12 && topology.graph.entries.length <= 12, 'fixture graph exceeds local execution limits');
+    topology.byDomain.size <= 12 && topology.graph.entries.length <= 12 &&
+    topology.pools.size <= 8, 'fixture graph exceeds local execution limits');
   const breadth = new Map<string, number>();
   for (const service of [...topology.ordered].reverse()) {
     const perKind = new Map<string, number>();

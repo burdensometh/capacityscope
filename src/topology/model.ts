@@ -28,6 +28,11 @@ export interface Entry {
   class: string;
 }
 
+export interface Pool {
+  id: string;
+  services: string[];
+}
+
 export interface GraphRevision {
   id: string;
   revision: number;
@@ -35,6 +40,7 @@ export interface GraphRevision {
   instances: Instance[];
   edges: CallEdge[];
   entries: Entry[];
+  pools?: Pool[];
 }
 
 export interface EntryShare {
@@ -94,9 +100,18 @@ function entry(value: unknown): Entry {
   };
 }
 
+function pool(value: unknown): Pool {
+  const row = object(value, 'pool');
+  fields(row, ['id', 'services']);
+  const services = list(row.services, 'pool services', 10_000, 1).map(value => identifier(value, 'pool service'));
+  unique(services, value => value, 'pool service');
+  return { id: identifier(row.id, 'pool id'), services };
+}
+
 export function graphRevision(value: unknown): GraphRevision {
   const row = object(value, 'graph');
-  fields(row, ['id', 'revision', 'services', 'instances', 'edges', 'entries']);
+  fields(row, ['id', 'revision', 'services', 'instances', 'edges', 'entries', 'pools']);
+  const pools = row.pools === undefined ? undefined : list(row.pools, 'pools', 4_000).map(pool);
   const graph = {
     id: identifier(row.id, 'graph id'),
     revision: integer(row.revision, 'graph revision', 1, Number.MAX_SAFE_INTEGER),
@@ -104,12 +119,31 @@ export function graphRevision(value: unknown): GraphRevision {
     instances: list(row.instances, 'instances', 15_000, 1).map(instance),
     edges: list(row.edges, 'edges', 40_000).map(edge),
     entries: list(row.entries, 'entries', 100, 1).map(entry),
+    ...(pools === undefined ? {} : { pools }),
   };
   unique(graph.services, item => item.id, 'service');
   unique(graph.instances, item => item.id, 'instance');
   unique(graph.edges, item => item.id, 'edge');
   unique(graph.entries, item => item.id, 'entry');
+  validatePools(graph.services, graph.pools);
   return graph;
+}
+
+function validatePools(services: Service[], pools: Pool[] | undefined): void {
+  if (pools === undefined) {
+    return;
+  }
+  const known = new Set(services.map(row => row.id));
+  const claimed = new Set<string>();
+  unique(pools, row => row.id, 'pool');
+  for (const pool of pools) {
+    ensure(!known.has(pool.id), 'pool id must differ from service ids: ' + pool.id);
+    for (const service of pool.services) {
+      ensure(known.has(service), 'pool ' + pool.id + ' refers to an unknown service: ' + service);
+      ensure(!claimed.has(service), 'service belongs to more than one shared pool: ' + service);
+      claimed.add(service);
+    }
+  }
 }
 
 export function shares(value: unknown): EntryShare[] {

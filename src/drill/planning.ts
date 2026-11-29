@@ -1,5 +1,6 @@
 import { allows, estimate } from '../capacity/envelope.js';
 import type { CapacityView, Envelope } from '../capacity/envelope.js';
+import { fromExact, Ratio } from '../capacity/rational.js';
 import { canonical, ensure } from '../inputs.js';
 import { maxRate } from '../load/model.js';
 import type { Topology } from '../topology/graph.js';
@@ -24,6 +25,22 @@ export function verifyInitialPair(topology: Topology, plan: DrillPlan, base: Env
   ensure(canonical(base) === canonical(original) && canonical(proposed) === canonical(changed),
     'planned capacity evidence differs from its instance observations');
   ensure(allows(original, input.offered) && allows(changed, plan.minRate), 'stored plan does not meet protected capacity');
+  verifyProtectedPools(original, plan.minRate);
+  verifyProtectedPools(changed, plan.minRate);
+}
+
+// A shared pool is one supply used by several dependencies. Its remaining
+// headroom (effective capacity minus the offered demand it already serves) must
+// stay at or above the protected rate. Otherwise the drill must stop before it
+// executes any fault action.
+export function verifyProtectedPools(envelope: Envelope, minimum: number): void {
+  for (const pool of envelope.pools ?? []) {
+    if (fromExact(pool.required).n === 0n) {
+      continue;
+    }
+    ensure(fromExact(pool.headroom).compare(Ratio.whole(minimum)) >= 0,
+      'shared pool headroom is below the protected rate: ' + pool.pool);
+  }
 }
 
 export function verifyObservationSet(topology: Topology, live: readonly CapacityView[]): Map<string, CapacityView> {
