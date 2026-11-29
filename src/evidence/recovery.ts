@@ -1,6 +1,7 @@
 import type { ActionIntent, ActionReceipt, WorkerState } from '../fixture/protocol.js';
 import { ensure, fingerprint, order } from '../inputs.js';
 import type { EvidenceBundle, ProofReceipts, RecoveryProof } from './model.js';
+import type { EntryGateResult } from './gates.js';
 import { successPpm } from './report.js';
 
 export interface ActionHistory {
@@ -49,6 +50,7 @@ export interface RecoverEvidence {
   states: WorkerState[];
   aborted: boolean;
   minSuccessPpm: number;
+  entryGates: EntryGateResult[];
   verifiedAt: number;
 }
 
@@ -62,6 +64,21 @@ export function verifyRecovery(input: RecoverEvidence): RecoveryProof {
   ensure(probe.complete && recovery.complete && probe.ok > 0 && probe.ok === probe.offered &&
     successPpm(recovery) >= input.minSuccessPpm, 'new recovery traffic has insufficient coverage');
   ensure(probe.startedAt <= recovery.startedAt, 'recovery preceded its health probe');
+  const entryGates = [...(input.entryGates ?? [])].sort((a, b) => order(a.entry, b.entry));
+  const gateEntries = new Set<string>();
+  for (const gate of entryGates) {
+    ensure(!gateEntries.has(gate.entry), 'recovery proof repeats an entry gate: ' + gate.entry);
+    gateEntries.add(gate.entry);
+    ensure(Number.isSafeInteger(gate.planned) && Number.isSafeInteger(gate.ok) && gate.planned >= 0 &&
+      gate.ok >= 0 && gate.ok <= gate.planned,
+    'entry gate has inconsistent recovery counts: ' + gate.entry);
+    ensure(gate.covered === (gate.planned > 0), 'entry gate coverage flag disagrees with its planned count: ' + gate.entry);
+    ensure(gate.successPpm === (gate.planned === 0 ? 0 : Math.floor(gate.ok * 1_000_000 / gate.planned)),
+    'entry gate success ppm disagrees with its recovery counts: ' + gate.entry);
+    ensure(gate.passed === (gate.covered && gate.successPpm >= gate.minSuccessPpm),
+    'entry gate pass flag disagrees with its threshold: ' + gate.entry);
+    ensure(gate.passed, 'entry gate is not satisfied by recovery traffic: ' + gate.entry);
+  }
   const states = new Map(input.states.map(row => [row.instance, row]));
   const receipts: ProofReceipts[] = [];
   for (const action of input.actions) {
@@ -76,10 +93,16 @@ export function verifyRecovery(input: RecoverEvidence): RecoveryProof {
   const effect = input.aborted ? 'restored-after-abort'
     : degraded?.complete && receipts.length > 0 && successPpm(degraded) >= input.minSuccessPpm
       ? 'verified-degradation' : 'degradation-inconclusive';
-  const data: Omit<RecoveryProof, 'fingerprint'> = {
+  const data: Omit<RecoveryProof, 'fingerprint' | 'entryGates'> & {entryGates?: EntryGateResult[]} = {
     v: 1, run: input.run, graphHash: input.graphHash, baseline: baseline.fingerprint,
     degraded: degraded?.fingerprint ?? null, probe: probe.fingerprint, recovered: recovery.fingerprint,
-    effect, recoverySuccessPpm: successPpm(recovery), receipts, verifiedAt: input.verifiedAt,
+    effect, recoverySuccessPpm: successPpm(recovery),
+    ...(entryGates.length > 0 ? { entryGates } : {}),
+    receipts, verifiedAt: input.verifiedAt,
   };
-  return { ...data, fingerprint: fingerprint('capacityscope/recovery/v1', data) };
+  const fingerprintValue = fingerprint('capacityscope/recovery/v1', data);
+  if (entryGates.length === 0) {
+    return { ...data, fingerprint: fingerprintValue } as RecoveryProof;
+  }
+  return { ...data, entryGates, fingerprint: fingerprintValue };
 }

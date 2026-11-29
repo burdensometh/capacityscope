@@ -3,12 +3,18 @@ import type { Envelope } from '../capacity/envelope.js';
 import type { Boundary, Clock } from '../clock.js';
 import { successPpm } from '../evidence/report.js';
 import type { EvidenceBundle } from '../evidence/model.js';
+import {
+  blockingEntryGates,
+  describeEntryGates,
+  evaluateEntryGates,
+} from '../evidence/gates.js';
+import type { EntryGateResult } from '../evidence/gates.js';
 import { compactProbe, maxRate } from '../load/model.js';
 import type { LoadRecipe, StagePlan } from '../load/model.js';
 import { StageRunner } from '../load/runner.js';
 import type { FixtureFleet } from '../fixture/setup.js';
 import { ensure, message } from '../inputs.js';
-import { latestEvidence } from '../store/projection.js';
+import { latestEvidence, stageOf } from '../store/projection.js';
 import type { Drill, Run } from '../store/projection.js';
 import type { Repository } from '../store/repository.js';
 import type { Topology } from '../topology/graph.js';
@@ -151,7 +157,17 @@ export class RunSequence {
       const probe = await this.stage(run, 'probe', compactProbe(run.plan.recipe), ready);
       ensure(probe.complete && probe.ok === probe.offered, 'post-restore health probe did not succeed');
       const load = await this.stage(run, 'recovery', run.plan.recipe, ready);
-      ensure(successPpm(load) >= run.plan.minSuccessPpm, 'recovery traffic did not meet the proof threshold');
+      if (successPpm(load) < run.plan.minSuccessPpm) {
+        await this.phase(run, 'blocked', 'recovery traffic did not meet the proof threshold');
+        return;
+      }
+      const block = await this.repository.projection.cacheRecoveryBlock(run);
+      const gates = evaluateEntryGates(run.plan.entryGates, block);
+      const blocked = blockingEntryGates(gates);
+      if (blocked.length > 0) {
+        await this.phase(run, 'blocked', 'recovery entry gates were not satisfied: ' + describeEntryGates(blocked), blocked);
+        return;
+      }
       await finish(run);
     } catch (error) {
       if (run.phase !== 'blocked') {
@@ -160,7 +176,9 @@ export class RunSequence {
     }
   }
 
-  async phase(run: Drill, phase: DrillPhase, detail: string | null = null): Promise<void> {
-    await this.repository.append({ kind: 'drill.phase', run: run.id, phase, detail });
+  async phase(run: Drill, phase: DrillPhase, detail: string | null = null, gates: EntryGateResult[] = []): Promise<void> {
+    await this.repository.append(gates.length > 0
+      ? { kind: 'drill.phase', run: run.id, phase, detail, entryGates: gates }
+      : { kind: 'drill.phase', run: run.id, phase, detail });
   }
 }

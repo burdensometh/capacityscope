@@ -31,7 +31,7 @@ Graph registration, estimates and runs use `application/json`. The v1 sample jou
 | POST `/v1/admin/fixture-rotate` | Replace one idle domain process and refresh the routing registry. Body adds `domain` to the graph identity. |
 | POST `/v1/admin/fixture-down` | Stop the idle registered workers for a graph revision. |
 | POST `/v1/load-runs` | Start a load run from an `id`, graph/revision and a `recipe` of entry shares, rate rungs, concurrency, attempt timeout and retry cap. |
-| POST `/v1/drills` | Prepare and start a drill. Include the load recipe, selected `domains`, `reductionPpm`, `minRate`, `minSuccessPpm` and `ttlMs`. |
+| POST `/v1/drills` | Prepare and start a drill. Include the load recipe, selected `domains`, `reductionPpm`, `minRate`, `minSuccessPpm`, optional `entryGates` and `ttlMs`. |
 | POST `/v1/drills/{id}/abort` | Submit `{}` to stop making effects and reconcile the run. |
 | POST `/v1/admin/reconcile` | Submit a pending run `id` or `{}` to resume the oldest pending run. |
 | GET `/v1/{drills\|load-runs}/{id}` | Poll the run. Optional `through` selects a committed sequence number. |
@@ -49,6 +49,10 @@ The graph includes both primary and alternate paths when checking for cycles. Tr
 The stage runner accounts separately for scheduled requests, launched requests, attempts, actual worker visits, drops and terminal outcomes. Unsent work is recorded when concurrency is exhausted or the monotonic pacing deadline passes. The drain barrier finishes in-flight attempts before the next phase. Live worker counters can observe traffic whose response never reached the controller. A drill results in one of a verified degradation, restored-after-abort, or an inconclusive degradation with confirmed restoration. An unresolved effect or incomplete recovery remains blocked.
 
 Fixture controls compare exact instance generation, action owner and pre-image. A local controller restart reads the worker's durable receipt before deciding whether to undo an action. A worker rotation starts a new generation and cannot authenticate old live counters. During an active drill, the effect time budget uses a monotonic clock. Recovery always resolves pending effects before sealing the new proof, including after restart. The latest pre-effect estimate and minimum protected throughput gate the local fault action.
+
+### Per-entry recovery success gates
+
+A drill may declare `entryGates`, each binding a registered entry ID to its own `minSuccessPpm`, so a low-share critical transaction is protected on its own denominator instead of being diluted by the aggregate success rate. Every gate is evaluated against the sealed recovery sample block: the denominator is the entry's own count of planned logical requests (regardless of attempts), and retries on one request contribute a single terminal outcome. An entry whose recovery success is below its gate, or which received no planned recovery traffic at all, is not covered. In that case the drill stays `blocked` even when the overall recovery rate meets `minSuccessPpm`, and the run view plus the `drill.phase` journal event list the blocking entries with their planned counts, success ppm and coverage. Only a run whose overall rate passes and whose every required entry is covered and passing reaches `recovered`; the per-entry results are embedded in the recovery proof. Plans with no `entryGates` keep the original aggregate-only recovery rule, and previously sealed v1 proofs — which carry no entry gate field — still replay and verify byte-for-byte.
 
 ## V1 persistence
 

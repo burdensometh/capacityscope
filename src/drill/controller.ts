@@ -259,7 +259,8 @@ export class Controller {
     return new RunSequence(this.records, topology, fleet, this.clock, this.boundary);
   }
 
-  private finish(run: Drill): Promise<void> {
+  private async finish(run: Drill): Promise<void> {
+    await this.records.projection.cacheRecoveryBlock(run);
     return this.meta.run(async () => {
       const proof = this.records.projection.constructProof(run, this.clock.now());
       await this.boundary('drill.beforeProof', run.id);

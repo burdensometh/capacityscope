@@ -6,7 +6,7 @@ import { publishEvidence, verifyEvidence } from '../evidence/report.js';
 import type { EvidenceBundle, RecoveryProof } from '../evidence/model.js';
 import type { ActionIntent, ActionReceipt, WorkerState } from '../fixture/protocol.js';
 import { maxRate } from '../load/model.js';
-import type { LoadPlan, StagePlan } from '../load/model.js';
+import type { LoadPlan, SampleBlock, StagePlan } from '../load/model.js';
 import { validatePhase } from '../drill/model.js';
 import { verifyInitialPair, verifyObservationSet } from '../drill/planning.js';
 import type { DrillPhase, DrillPlan } from '../drill/model.js';
@@ -17,6 +17,8 @@ import { graphRevision } from '../topology/model.js';
 import { BlockStore } from './blocks.js';
 import type { BlockRef } from './blocks.js';
 import type { Frame } from './journal.js';
+import type { EntryGateResult } from '../evidence/gates.js';
+import { canonicalEntryGates, evaluateEntryGates } from '../evidence/gates.js';
 
 export interface StageRecord {
   plan: StagePlan;
@@ -43,6 +45,7 @@ export interface Drill extends RunState {
   plan: DrillPlan;
   phase: DrillPhase;
   detail: string | null;
+  entryGates: EntryGateResult[];
   envelope: Envelope;
   degraded: Envelope;
   actions: Map<string, ActionHistory>;
@@ -50,6 +53,8 @@ export interface Drill extends RunState {
   readbackSeq: number | null;
   aborted: boolean;
   proof: RecoveryProof | null;
+  recoveryBlock: SampleBlock | null;
+  recoveryBlockStage: string | null;
 }
 
 export type Run = Measurement | Drill;
@@ -127,8 +132,9 @@ export class Projection {
       case 'drill.created': {
         const run: Drill = {
           id: event.plan.id, kind: 'drill', plan: event.plan, graphHash: event.graphHash,
-          phase: 'planned', detail: null, actions: new Map(), readback: [], readbackSeq: null,
-          aborted: false, proof: null, envelope: event.envelope, degraded: event.degraded, stages: [],
+          phase: 'planned', detail: null, entryGates: [], actions: new Map(), readback: [], readbackSeq: null,
+          aborted: false, proof: null, recoveryBlock: null, recoveryBlockStage: null,
+          envelope: event.envelope, degraded: event.degraded, stages: [],
         };
         verifyInitialPair(this.topology(run), run.plan, event.envelope, event.degraded);
         this.register(run);
@@ -140,6 +146,7 @@ export class Projection {
         ensure(event.phase !== 'recovered', 'recovered stage requires an atomic proof publication');
         run.phase = event.phase;
         run.detail = event.detail;
+        run.entryGates = event.phase === 'blocked' ? canonicalEntryGates(event.entryGates ?? []) : [];
         break;
       }
       case 'drill.abort': {
@@ -243,19 +250,58 @@ export class Projection {
     selected.sealedSeq = seq;
   }
 
+  /**
+   * Loads the sealed recovery sample block into the in-memory run so the proof
+   * construction path stays synchronous. The block content is independently
+   * checksum-verified by the block store before it is returned. Plans without
+   * entry gates never need the raw samples, so no block is loaded for them.
+   */
+  async cacheRecoveryBlock(run: Drill): Promise<SampleBlock | null> {
+    const requirements = run.plan.entryGates ?? [];
+    if (requirements.length === 0) {
+      return null;
+    }
+    const recovery = latestEvidence(run, 'recovery');
+    ensure(run.phase === 'verifying' && recovery !== null && run.readbackSeq !== null,
+      'recovery proof requires readback, health and recovery traffic');
+    const recoveryStage = stageOf(run, recovery.stage);
+    ensure(recoveryStage.ref !== null, 'recovery stage has no sealed sample block');
+    if (run.recoveryBlock !== null && run.recoveryBlockStage === recovery.stage) {
+      return run.recoveryBlock;
+    }
+    // A reconcile retry seals a fresh recovery stage; discard the previous attempt's block.
+    const block = await this.blocks.read(recoveryStage.ref);
+    run.recoveryBlock = block;
+    run.recoveryBlockStage = recovery.stage;
+    return block;
+  }
+
   constructProof(run: Drill, at: number): RecoveryProof {
     const baseline = latestEvidence(run, 'baseline');
     const probe = latestEvidence(run, 'probe');
     const recovery = latestEvidence(run, 'recovery');
     ensure(run.phase === 'verifying' && baseline && probe && recovery && run.readbackSeq !== null,
       'recovery proof requires readback, health and recovery traffic');
-    ensure(stageOf(run, probe.stage).openedSeq > run.readbackSeq &&
-      stageOf(run, recovery.stage).openedSeq > (stageOf(run, probe.stage).sealedSeq ?? Infinity),
+    const probeStage = stageOf(run, probe.stage);
+    const recoveryStage = stageOf(run, recovery.stage);
+    ensure(probeStage.openedSeq > run.readbackSeq &&
+      recoveryStage.openedSeq > (probeStage.sealedSeq ?? Infinity),
     'recovery stages precede their verification boundary');
+    const requirements = run.plan.entryGates ?? [];
+    if (requirements.length > 0 &&
+      (run.recoveryBlock === null || run.recoveryBlockStage !== recovery.stage)) {
+      // Live runs pre-cache the block before reaching proof construction; this
+      // branch only serves synchronous journal replay, which cannot await I/O.
+      ensure(recoveryStage.ref !== null, 'recovery stage has no sealed sample block');
+      run.recoveryBlock = this.blocks.readSync(recoveryStage.ref);
+      run.recoveryBlockStage = recovery.stage;
+    }
+    const entryGates = evaluateEntryGates(requirements, run.recoveryBlock);
     return verifyRecovery({
       run: run.id, graphHash: run.graphHash, baseline, probe, recovery,
       degraded: latestEvidence(run, 'degraded'), actions: Array.from(run.actions.values()),
-      states: run.readback, aborted: run.aborted, minSuccessPpm: run.plan.minSuccessPpm, verifiedAt: at,
+      states: run.readback, aborted: run.aborted, minSuccessPpm: run.plan.minSuccessPpm,
+      entryGates, verifiedAt: at,
     });
   }
 
@@ -265,6 +311,9 @@ export class Projection {
     run.proof = proof;
     run.phase = 'recovered';
     run.detail = null;
+    run.entryGates = [];
+    run.recoveryBlock = null;
+    run.recoveryBlockStage = null;
   }
 }
 
@@ -279,6 +328,7 @@ export function runView(run: Run) {
   }
   return {
     kind: run.kind, id: run.id, phase: run.phase, graphHash: run.graphHash, detail: run.detail,
-    aborted: run.aborted, evidence, proof: run.proof?.fingerprint ?? null,
+    aborted: run.aborted, entryGates: run.phase === 'blocked' ? run.entryGates : [],
+    evidence, proof: run.proof?.fingerprint ?? null,
   };
 }

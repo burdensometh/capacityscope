@@ -3,10 +3,12 @@ import type { CapacityView, Envelope } from '../capacity/envelope.js';
 import { canonical, ensure } from '../inputs.js';
 import { maxRate } from '../load/model.js';
 import type { Topology } from '../topology/graph.js';
+import { assertEntryGateRequirements } from '../evidence/gates.js';
 import type { DrillPlan } from './model.js';
 
 export function verifyInitialPair(topology: Topology, plan: DrillPlan, base: Envelope, proposed: Envelope): void {
   ensure(base.graphHash === topology.hash && proposed.graphHash === topology.hash, 'plan evidence belongs to another graph');
+  assertEntryGateRequirements(topology, plan.entryGates);
   const states = verifyObservationSet(topology, base.instanceEvidence);
   const expected = topology.resolveScope(plan.domains).map(instance => {
     const state = states.get(instance.id)!;

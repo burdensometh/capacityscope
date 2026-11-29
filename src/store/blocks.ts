@@ -1,7 +1,7 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createGunzip, gzipSync } from 'node:zlib';
+import { createGunzip, gunzipSync, gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { digest, ensure, fingerprint, integer, object } from '../inputs.js';
 import { atomicWrite } from './atomic.js';
@@ -87,14 +87,46 @@ export class BlockStore {
       result.graphHash === ref.graphHash, 'sample block does not match its seal');
     return result;
   }
+
+  /**
+   * Synchronous counterpart of {@link read} for journal replay, which must stay
+   * a single synchronous pass. The same compressed-size and row-count bounds
+   * apply, so a block still cannot grow past the local limits.
+   */
+  readSync(ref: BlockRef): SampleBlock {
+    ensure(ref.encoding === 'gzip-ndjson-v1', 'unsupported sample block encoding');
+    ensure(Number.isSafeInteger(ref.bytes) && ref.bytes > 0 && ref.bytes <= maxCompressed, 'invalid compressed block size');
+    const bytes = readFileSync(this.path(ref.digest));
+    ensure(digest(bytes) === ref.digest, 'sample block checksum does not match');
+    const decoded = gunzipSync(bytes);
+    ensure(decoded.length <= maxDecoded, 'sample block expands beyond local limit');
+    const result = unpackSync(decoded);
+    ensure(result.stage === ref.stage && result.run === ref.run && result.rows.length === ref.rows &&
+      result.graphHash === ref.graphHash, 'sample block does not match its seal');
+    return result;
+  }
+}
+
+function consumeBlockLine(line: unknown, state: {header?: Header; rows: Sample[]}): void {
+  if (!state.header) {
+    state.header = object(line, 'block header') as unknown as Header;
+    ensure(state.header.kind === 'sample-block' && state.header.fmt === 1 &&
+      typeof state.header.complete === 'boolean', 'invalid sample block header');
+    integer(state.header.startedAt, 'sample block start', 0, Number.MAX_SAFE_INTEGER);
+    integer(state.header.duration, 'sample block duration', 0, Number.MAX_SAFE_INTEGER);
+  } else {
+    ensure(state.rows.length < rowMaximum, 'sample block contains too many rows');
+    const row = sampleRow(line);
+    ensure(row.ordinal === state.rows.length && Array.isArray(row.attempts), 'sample block rows not contiguous');
+    state.rows.push(row);
+  }
 }
 
 async function unpack(input: AsyncIterable<unknown>): Promise<SampleBlock> {
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let tail = '';
   let size = 0;
-  let header: Header | undefined;
-  const rows: Sample[] = [];
+  const state: {header?: Header; rows: Sample[]} = { rows: [] };
   for await (const chunk of input) {
     const buffer = chunk as Buffer;
     size += buffer.length;
@@ -102,27 +134,28 @@ async function unpack(input: AsyncIterable<unknown>): Promise<SampleBlock> {
     tail += decoder.decode(buffer, { stream: true });
     let next = tail.indexOf('\n');
     while (next >= 0) {
-      const line = JSON.parse(tail.slice(0, next)) as unknown;
-      if (!header) {
-        header = object(line, 'block header') as unknown as Header;
-        ensure(header.kind === 'sample-block' && header.fmt === 1 && typeof header.complete === 'boolean',
-          'invalid sample block header');
-        integer(header.startedAt, 'sample block start', 0, Number.MAX_SAFE_INTEGER);
-        integer(header.duration, 'sample block duration', 0, Number.MAX_SAFE_INTEGER);
-      } else {
-        ensure(rows.length < rowMaximum, 'sample block contains too many rows');
-        const row = sampleRow(line);
-        ensure(row.ordinal === rows.length && Array.isArray(row.attempts), 'sample block rows not contiguous');
-        rows.push(row);
-      }
+      consumeBlockLine(JSON.parse(tail.slice(0, next)) as unknown, state);
       tail = tail.slice(next + 1);
       next = tail.indexOf('\n');
     }
     ensure(tail.length <= 1_048_576, 'sample row exceeds line limit');
   }
-  ensure(decoder.decode() === '' && tail === '' && header, 'sample block contains an incomplete line');
-  const { kind: _, ...block } = header;
-  return { ...block, rows };
+  ensure(decoder.decode() === '' && tail === '' && state.header, 'sample block contains an incomplete line');
+  const { kind: _, ...block } = state.header;
+  return { ...block, rows: state.rows };
+}
+
+function unpackSync(bytes: Uint8Array): SampleBlock {
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  ensure(text.endsWith('\n') && text.length <= maxDecoded, 'sample block contains an incomplete line');
+  const state: {header?: Header; rows: Sample[]} = { rows: [] };
+  for (const line of text.split('\n').slice(0, -1)) {
+    ensure(Buffer.byteLength(line) <= 1_048_576, 'sample row exceeds line limit');
+    consumeBlockLine(JSON.parse(line) as unknown, state);
+  }
+  ensure(state.header !== undefined, 'sample block has no header');
+  const { kind: _, ...block } = state.header;
+  return { ...block, rows: state.rows };
 }
 
 export function sealId(ref: BlockRef): string {

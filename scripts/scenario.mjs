@@ -20,6 +20,15 @@ export function graph() {
   };
 }
 
+export function multiEntryGraph() {
+  const row = graph();
+  row.entries = [
+    {id:'shop', service:'web', class:'interactive'},
+    {id:'care', service:'web', class:'interactive'},
+  ];
+  return row;
+}
+
 export function options(overrides={}) {
   return {
     shares: [{entry:'shop', weight:1}],

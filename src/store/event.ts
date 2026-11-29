@@ -5,12 +5,13 @@ import type { ActionIntent, ActionReceipt, WorkerState } from '../fixture/protoc
 import type { BlockRef } from './blocks.js';
 import type { Envelope } from '../capacity/envelope.js';
 import type { EvidenceBundle, RecoveryProof } from '../evidence/model.js';
+import type { EntryGateResult } from '../evidence/gates.js';
 
 export type Event =
   | { kind: 'graph.published'; graph: GraphRevision }
   | { kind: 'load.created'; plan: LoadPlan; graphHash: string }
   | { kind: 'drill.created'; plan: DrillPlan; graphHash: string; envelope: Envelope; degraded: Envelope }
-  | { kind: 'drill.phase'; run: string; phase: DrillPhase; detail: string | null }
+  | { kind: 'drill.phase'; run: string; phase: DrillPhase; detail: string | null; entryGates?: EntryGateResult[] }
   | { kind: 'drill.abort'; run: string }
   | { kind: 'drill.intent'; intent: ActionIntent }
   | { kind: 'drill.receipt'; receipt: ActionReceipt }

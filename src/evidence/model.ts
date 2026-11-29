@@ -1,6 +1,7 @@
 import type { Exact } from '../capacity/rational.js';
 import type { ActionReceipt, WorkerState } from '../fixture/protocol.js';
 import type { StagePlan } from '../load/model.js';
+import type { EntryGateResult } from './gates.js';
 
 export interface DependencyEvidence {
   service: string;
@@ -62,6 +63,7 @@ export interface RecoveryProof {
   recovered: string;
   effect: 'verified-degradation' | 'restored-after-abort' | 'degradation-inconclusive';
   recoverySuccessPpm: number;
+  entryGates: EntryGateResult[];
   receipts: ProofReceipts[];
   verifiedAt: number;
   fingerprint: string;
