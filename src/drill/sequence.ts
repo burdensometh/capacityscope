@@ -8,13 +8,13 @@ import type { LoadRecipe, StagePlan } from '../load/model.js';
 import { StageRunner } from '../load/runner.js';
 import type { FixtureFleet } from '../fixture/setup.js';
 import { ensure, message } from '../inputs.js';
-import { latestEvidence } from '../store/projection.js';
 import type { Drill, Run } from '../store/projection.js';
 import type { Repository } from '../store/repository.js';
 import type { Topology } from '../topology/graph.js';
 import { Actuator, capacityViews, targetsFor } from './actuator.js';
 import type { ChangeTarget } from './actuator.js';
-import type { DrillPhase, DrillPlan } from './model.js';
+import { decisionPhase, drillDecision, isTerminal } from './contract.js';
+import type { DrillPlan } from './model.js';
 
 export interface Preflight {
   envelope: Envelope;
@@ -75,6 +75,7 @@ export class RunSequence {
     }, active);
     await this.repository.append({ kind: 'stage.started', plan, envelope });
     const block = await this.runner.startStage(plan, signal);
+    ensure(block.rows.length > 0, 'stage produced no samples and cannot establish the phase evidence');
     return this.repository.seal(this.topology, plan, block, envelope);
   }
 
@@ -84,8 +85,8 @@ export class RunSequence {
       return;
     }
     const { recipe, minSuccessPpm } = run.plan;
-    await this.phase(run, 'baseline');
     try {
+      await this.phase(run, 'baseline');
       const baseline = await this.stage(run, 'baseline', recipe, signal);
       ensure(baseline.complete && successPpm(baseline) >= minSuccessPpm, 'baseline does not provide enough healthy traffic');
       await this.phase(run, 'applying');
@@ -122,45 +123,85 @@ export class RunSequence {
     }
   }
 
+  /**
+   * Drives a drill to its terminal contract state. Every iteration asks
+   * drillDecision() for the single legal next step, so online execution and a
+   * post-restart reconciliation follow exactly the same receipt-driven ladder.
+   */
   async reconcileRun(run: Drill, finish: (run: Drill) => Promise<void>, cause?: string): Promise<void> {
-    if (run.phase === 'recovered') {
+    let decision = drillDecision(run);
+    if (isTerminal(decision)) {
       return;
     }
-    if (run.actions.size === 0 || !latestEvidence(run, 'baseline')) {
-      if (run.phase !== 'blocked') {
-        await this.phase(run, 'blocked', cause ?? 'controller restarted before any effect was recorded');
-      }
-      return;
-    }
+    let detail = cause ?? null;
     try {
-      if (run.phase !== 'verifying') {
-        if (run.phase !== 'restoring') {
-          await this.phase(run, 'restoring', cause ?? (this.actuator.expired(run) ? 'action deadline elapsed' : null));
+      while (!isTerminal(decision)) {
+        const target = decisionPhase(decision);
+        if (target !== null && target !== run.phase) {
+          await this.phase(run, target, detail ?? (decision.kind === 'restore-effects' && this.actuator.expired(run)
+            ? 'action deadline elapsed'
+            : null));
+          detail = null;
         }
-        const states = await this.actuator.restore(run);
-        await this.repository.append({ kind: 'drill.readback', run: run.id, states });
-        await this.phase(run, 'verifying');
-      } else {
-        for (const state of run.readback) {
-          const current = await this.fleet.state(state.instance);
-          ensure(current.generation === state.generation && current.rate === state.rate && current.action === null,
-            'fixture changed after readback');
+        switch (decision.kind) {
+          case 'discover-effect':
+          case 'restore-effects':
+            await this.resolveEffects(run);
+            break;
+          case 'run-probe':
+            await this.verifyReadback(run);
+            await this.probe(run);
+            break;
+          case 'run-recovery':
+            await this.recoveryTraffic(run);
+            break;
+          case 'seal-proof':
+            await finish(run);
+            break;
+          default:
+            ensure(false, 'drill contract returned an executable decision without a handler: ' + decision.kind);
         }
+        decision = drillDecision(run);
       }
-      const ready = new AbortController().signal;
-      const probe = await this.stage(run, 'probe', compactProbe(run.plan.recipe), ready);
-      ensure(probe.complete && probe.ok === probe.offered, 'post-restore health probe did not succeed');
-      const load = await this.stage(run, 'recovery', run.plan.recipe, ready);
-      ensure(successPpm(load) >= run.plan.minSuccessPpm, 'recovery traffic did not meet the proof threshold');
-      await finish(run);
     } catch (error) {
-      if (run.phase !== 'blocked') {
+      if (run.phase !== 'blocked' && run.proof === null) {
         await this.phase(run, 'blocked', message(error));
       }
     }
   }
 
-  async phase(run: Drill, phase: DrillPhase, detail: string | null = null): Promise<void> {
+  /**
+   * Read every fixture back, recover any application receipt the controller
+   * missed, revert durable effects, and journal one complete read-back.
+   * Handles intent-only (confirmed no-op), lost-ack and applied actions alike.
+   */
+  private async resolveEffects(run: Drill): Promise<void> {
+    const states = await this.actuator.restore(run);
+    await this.repository.append({ kind: 'drill.readback', run: run.id, states });
+  }
+
+  /** Re-confirm a previously journaled read-back against the live fixture. */
+  private async verifyReadback(run: Drill): Promise<void> {
+    for (const state of run.readback) {
+      const current = await this.fleet.state(state.instance);
+      ensure(current.generation === state.generation && current.rate === state.rate && current.action === null,
+        'fixture changed after readback');
+    }
+  }
+
+  private async probe(run: Drill): Promise<void> {
+    const ready = new AbortController().signal;
+    const probe = await this.stage(run, 'probe', compactProbe(run.plan.recipe), ready);
+    ensure(probe.complete && probe.ok > 0 && probe.ok === probe.offered, 'post-restore health probe did not succeed');
+  }
+
+  private async recoveryTraffic(run: Drill): Promise<void> {
+    const ready = new AbortController().signal;
+    const load = await this.stage(run, 'recovery', run.plan.recipe, ready);
+    ensure(successPpm(load) >= run.plan.minSuccessPpm, 'recovery traffic did not meet the proof threshold');
+  }
+
+  async phase(run: Drill, phase: Drill['phase'], detail: string | null = null): Promise<void> {
     await this.repository.append({ kind: 'drill.phase', run: run.id, phase, detail });
   }
 }

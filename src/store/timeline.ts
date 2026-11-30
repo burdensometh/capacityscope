@@ -3,6 +3,8 @@ import { ensure, message } from '../inputs.js';
 import { readJournal } from './journal.js';
 import type { Frame } from './journal.js';
 import { journalPath } from './repository.js';
+import { drillContract } from '../drill/contract.js';
+import type { DrillDecision } from '../drill/contract.js';
 
 export interface FrameSummary {
   seq: number;
@@ -82,21 +84,39 @@ export interface RecoveryCheckpoint {
   incompleteStages: string[];
   visibleProof: string | null;
   resume: 'finished' | 'read-fixture-receipts' | 'run-new-probe' | 'blocked-before-effect';
+  /** The single authoritative next step shared with online execution and replay. */
+  next: DrillDecision['kind'];
+  /** Per-action receipt lifecycle, so each action exposes exactly one legal step. */
+  actionLifecycles: {id: string; instance: string; lifecycle: string}[];
   failure: string | null;
 }
+
+// The original v1 checkpoint vocabulary, retained for callers that read it.
+const legacyResume: Record<DrillDecision['kind'], RecoveryCheckpoint['resume']> = {
+  recovered: 'finished',
+  'discover-effect': 'read-fixture-receipts',
+  'restore-effects': 'read-fixture-receipts',
+  'run-probe': 'run-new-probe',
+  'run-recovery': 'run-new-probe',
+  'seal-proof': 'run-new-probe',
+  'run-baseline': 'blocked-before-effect',
+  'block-before-effect': 'blocked-before-effect',
+};
 
 export function recoveryCheckpoint(run: Drill, error?: unknown): RecoveryCheckpoint {
   const actions = Array.from(run.actions.values());
   const unconfirmedEffects = actions.flatMap(row => row.applied === null ? [row.intent.id] : []);
   const pendingEffects = actions.flatMap(row => row.applied !== null && row.reverted === null ? [row.intent.id] : []);
-  const incompleteStages = run.stages.filter(row => row.sealedSeq === null).map(row => row.plan.stage);
-  const verifiedWorkers = run.readback.map(row => row.instance);
-  const resume = run.proof !== null ? 'finished' :
-    pendingEffects.length || unconfirmedEffects.length ? 'read-fixture-receipts' :
-      actions.length ? 'run-new-probe' : 'blocked-before-effect';
+  const contract = drillContract(run);
   return {
-    pendingEffects, unconfirmedEffects, verifiedWorkers, incompleteStages,
-    visibleProof: run.proof?.fingerprint ?? null, resume,
+    pendingEffects,
+    unconfirmedEffects,
+    verifiedWorkers: run.readback.map(row => row.instance),
+    incompleteStages: contract.interruptedStages,
+    visibleProof: run.proof?.fingerprint ?? null,
+    resume: legacyResume[contract.decision.kind],
+    next: contract.decision.kind,
+    actionLifecycles: contract.actions.map(row => ({ id: row.id, instance: row.instance, lifecycle: row.lifecycle })),
     failure: error === undefined ? run.detail : message(error),
   };
 }

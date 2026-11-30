@@ -15,6 +15,7 @@ import { Repository } from '../store/repository.js';
 import type { Topology } from '../topology/graph.js';
 import type { EstimateInput, GraphRevision } from '../topology/model.js';
 import type { DrillPlan } from './model.js';
+import { drillDecision, isTerminal } from './contract.js';
 import { preflight, RunSequence } from './sequence.js';
 
 interface Flight {
@@ -237,7 +238,9 @@ export class Controller {
   }
 
   private async resume(run: Run): Promise<void> {
-    if (run.kind === 'drill' && (run.phase === 'recovered' || (run.phase === 'blocked' && run.actions.size === 0))) {
+    if (run.kind === 'drill' && isTerminal(drillDecision(run))) {
+      // A sealed proof never executes again; a blocked drill with no durable
+      // effect has no legal next step. Both keep their journaled state intact.
       return;
     }
     if (run.kind === 'load' && latestEvidence(run, 'standalone')) {

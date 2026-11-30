@@ -89,9 +89,9 @@ export class Projection {
       if (run.kind === 'load') {
         return !latestEvidence(run, 'standalone');
       }
-      return run.phase !== 'recovered' && (
-        run.phase !== 'blocked' || (run.proof === null && run.actions.size > 0)
-      );
+      // Mirror drill/contract.ts: a drill is settled only once its proof is
+      // sealed, or it is blocked before any durable effect could be assumed.
+      return run.proof === null && !(run.phase === 'blocked' && run.actions.size === 0);
     });
   }
 
@@ -237,6 +237,7 @@ export class Projection {
     const selected = stageOf(run, ref.stage);
     ensure(selected.ref === null && selected.openedSeq < seq, 'stage sample already sealed or has no start');
     const block = await this.blocks.read(ref);
+    ensure(block.rows.length > 0, 'a sealed stage must contain samples; empty stages cannot establish phase evidence');
     verifyEvidence(evidence, publishEvidence(this.topology(run), selected.plan, ref, block, selected.envelope));
     selected.ref = ref;
     selected.evidence = evidence;
