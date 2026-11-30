@@ -21,6 +21,7 @@ export const systemClock: Clock = {
 export const faultPoints = [
   'store.beforeAppend',
   'store.afterBlock',
+  'store.afterDictionary',
   'drill.afterIntent',
   'drill.afterEffect',
   'drill.beforeProof',

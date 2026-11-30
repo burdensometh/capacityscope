@@ -8,12 +8,18 @@ import { atomicWrite, syncFolder } from './atomic.js';
 import { readJournal } from './journal.js';
 import type { Frame, Prefix } from './journal.js';
 import { journalPath, openRun } from './repository.js';
-import { BlockStore } from './blocks.js';
+import { BlockStore, dictionaryOf } from './blocks.js';
 
 interface StoredFile {
   name: string;
   size: number;
   digest: string;
+}
+
+interface BlockFile {
+  digest: string;
+  name: string;
+  dictionary: boolean;
 }
 
 export interface Manifest {
@@ -25,14 +31,21 @@ export interface Manifest {
   fingerprint: string;
 }
 
-function refs(frames: Frame[]): string[] {
-  const ids = new Set<string>();
+function refs(frames: Frame[]): BlockFile[] {
+  const files = new Map<string, BlockFile>();
   for (const { event } of frames) {
     if (event.kind === 'stage.sealed') {
-      ids.add(event.ref.digest);
+      files.set(event.ref.digest + '.ndjson.gz', {
+        digest: event.ref.digest, name: event.ref.digest + '.ndjson.gz', dictionary: false,
+      });
+      const dictionary = dictionaryOf(event.ref);
+      if (dictionary) {
+        const name = dictionary.digest + '.dict.ndjson.gz';
+        files.set(name, { digest: dictionary.digest, name, dictionary: true });
+      }
     }
   }
-  return Array.from(ids).sort(order);
+  return Array.from(files.values()).sort((a, b) => order(a.digest, b.digest) || order(a.name, b.name));
 }
 
 async function getFrames(path: string, through?: number): Promise<{prefix: Prefix; frames: Frame[]}> {
@@ -99,16 +112,20 @@ export async function exportV1Run(root: string, directory: string, through?: num
     await mkdir(join(destination, 'samples'), { mode: 0o700 });
     const journalName = 'history.v1.jsonl';
     const destinationJournal = join(destination, journalName);
-    await copy(source, destinationJournal, prefix.bytes);
     const src = new BlockStore(join(root, 'samples'));
     const dest = new BlockStore(join(destination, 'samples'));
     const blocks: StoredFile[] = [];
-    for (const id of refs(frames)) {
-      await copy(src.path(id), dest.path(id));
-      const record = await hashFile(dest.path(id), id + '.ndjson.gz');
-      ensure(record.digest === id, 'archived block differs from its seal');
+    for (const file of refs(frames)) {
+      const from = file.dictionary ? src.dictionaryPath(file.digest) : src.path(file.digest);
+      const to = file.dictionary ? dest.dictionaryPath(file.digest) : dest.path(file.digest);
+      await copy(from, to);
+      const record = await hashFile(to, file.name);
+      ensure(record.digest === file.digest, 'archived block differs from its seal');
       blocks.push(record);
     }
+    // The journal is the readable boundary; publish it only after every block
+    // and decode material it references is present in the destination.
+    await copy(source, destinationJournal, prefix.bytes);
     const verified = await openRun(destination);
     ensure(verified.prefix.digest === prefix.digest && verified.prefix.seq === prefix.seq,
       'archived journal changed during source copy');
@@ -127,9 +144,10 @@ export async function verifyArchive(root: string): Promise<Manifest> {
   const { prefix, frames } = await getFrames(journalPath(root));
   const actual = [];
   const store = new BlockStore(join(root, 'samples'));
-  for (const id of refs(frames)) {
-    const row = await hashFile(store.path(id), id + '.ndjson.gz');
-    ensure(row.digest === id, 'block content differs from manifest');
+  for (const file of refs(frames)) {
+    const path = file.dictionary ? store.dictionaryPath(file.digest) : store.path(file.digest);
+    const row = await hashFile(path, file.name);
+    ensure(row.digest === file.digest, 'block content differs from manifest');
     actual.push(row);
   }
   const expected = signature(prefix, await hashFile(journalPath(root), raw.journal.name), actual);

@@ -1,5 +1,5 @@
-import { ensure, fields, identifier, integer, list, object, unique } from '../inputs.js';
-import { recipe } from '../load/model.js';
+import { ensure, fields, identifier, integer, list, object, oneOf, unique } from '../inputs.js';
+import { recipe, traceEncodings } from '../load/model.js';
 import type { LoadRecipe } from '../load/model.js';
 
 export interface DrillPlan {
@@ -42,9 +42,11 @@ export function validatePhase(from: DrillPhase, to: DrillPhase): void {
 
 export function drillPlan(input: unknown): DrillPlan {
   const row = object(input, 'drill');
-  fields(row, ['id', 'graph', 'revision', 'domains', 'reductionPpm', 'minRate', 'minSuccessPpm', 'ttlMs', 'recipe']);
+  fields(row, ['id', 'graph', 'revision', 'domains', 'reductionPpm', 'minRate', 'minSuccessPpm', 'ttlMs', 'recipe', 'encoding']);
   const domains = list(row.domains, 'target failure domains', 8, 1).map(value => identifier(value, 'domain'));
   unique(domains, value => value, 'target domain');
+  const base = recipe(row.recipe);
+  const encoding = row.encoding === undefined ? base.encoding : oneOf(row.encoding, 'trace encoding', traceEncodings);
   const result = {
     id: identifier(row.id, 'drill id'),
     graph: identifier(row.graph, 'graph id'),
@@ -54,7 +56,7 @@ export function drillPlan(input: unknown): DrillPlan {
     minRate: integer(row.minRate ?? 1, 'minimum protected throughput', 1, 200),
     minSuccessPpm: integer(row.minSuccessPpm ?? 1_000_000, 'minimum successful coverage', 1, 1_000_000),
     ttlMs: integer(row.ttlMs ?? 20_000, 'effect time limit', 250, 120_000),
-    recipe: recipe(row.recipe),
+    recipe: encoding === undefined ? base : { ...base, encoding },
   };
   return result;
 }

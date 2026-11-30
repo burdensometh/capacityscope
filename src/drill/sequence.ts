@@ -7,7 +7,7 @@ import { compactProbe, maxRate } from '../load/model.js';
 import type { LoadRecipe, StagePlan } from '../load/model.js';
 import { StageRunner } from '../load/runner.js';
 import type { FixtureFleet } from '../fixture/setup.js';
-import { ensure, message } from '../inputs.js';
+import { canonical, ensure, message } from '../inputs.js';
 import { latestEvidence } from '../store/projection.js';
 import type { Drill, Run } from '../store/projection.js';
 import type { Repository } from '../store/repository.js';
@@ -42,6 +42,14 @@ export async function preflight(topology: Topology, fleet: FixtureFleet, plan: D
   return { envelope, degraded, targets };
 }
 
+function recipeOf(plan: LoadRecipe): LoadRecipe {
+  return {
+    shares: plan.shares, pace: plan.pace, concurrency: plan.concurrency,
+    timeoutMs: plan.timeoutMs, maxAttempts: plan.maxAttempts,
+    ...(plan.encoding === undefined ? {} : { encoding: plan.encoding }),
+  };
+}
+
 export class RunSequence {
   private readonly actuator: Actuator;
   private readonly runner: StageRunner;
@@ -63,9 +71,20 @@ export class RunSequence {
     recipe: LoadRecipe,
     signal: AbortSignal,
   ): Promise<EvidenceBundle> {
-    const { shares, pace, concurrency, timeoutMs, maxAttempts } = recipe;
+    const { shares, pace, concurrency, timeoutMs, maxAttempts, encoding } = recipe;
+    const reusable = run.stages.at(-1);
+    const retried = reusable !== undefined && reusable.sealedSeq === null && reusable.plan.phase === phase &&
+      canonical(recipeOf(reusable.plan)) === canonical(recipeOf(recipe));
+    if (retried) {
+      // A previous attempt started this stage but never sealed it, for example
+      // after a crash between publishing a block and committing its journal
+      // frame.  Re-run the same plan so the retry completes that publication
+      // instead of leaving a duplicate, unsealed stage behind.
+      const block = await this.runner.startStage(reusable.plan, signal);
+      return this.repository.seal(this.topology, reusable.plan, block, reusable.envelope);
+    }
     const plan: StagePlan = {
-      shares, pace, concurrency, timeoutMs, maxAttempts,
+      shares, pace, concurrency, timeoutMs, maxAttempts, ...(encoding === undefined ? {} : { encoding }),
       run: run.id, stage: phase + '-' + (run.stages.length + 1), graphHash: run.graphHash, phase,
     };
     const active = capacityViews(await this.fleet.states());

@@ -6,6 +6,8 @@ import { Controller } from './drill/controller.js';
 import { actionTimeline, runEvidence, stageEvidence } from './evidence/inspection.js';
 import { InputError, ensure, fields, identifier, integer, object, text, message } from './inputs.js';
 import { exportV1Run, importV1Run, verifyArchive } from './store/archive.js';
+import { normalizeEncoding, v1Encoding } from './store/blocks.js';
+import type { BlockEncoding } from './store/blocks.js';
 import { recoverWriter } from './store/journal.js';
 import { runView } from './store/projection.js';
 import { journalPath, openRun } from './store/repository.js';
@@ -28,19 +30,23 @@ interface Config {
   fixtures: string;
   port: number;
   reconcile: boolean;
+  encoding: BlockEncoding;
 }
 
 async function config(file?: string): Promise<Config> {
   const path = file === undefined ? undefined : resolve(file);
   const base = path === undefined ? process.cwd() : dirname(path);
   const raw = path === undefined ? {} : object(JSON.parse(await readFile(path, 'utf8')), 'configuration');
-  fields(raw, ['data', 'fixtures', 'port', 'reconcile']);
+  fields(raw, ['data', 'fixtures', 'port', 'reconcile', 'encoding', 'blockEncoding', 'blocks', 'compact']);
   ensure(raw.reconcile === undefined || typeof raw.reconcile === 'boolean', 'reconcile must be a boolean');
+  ensure(raw.compact === undefined || typeof raw.compact === 'boolean', 'compact must be a boolean');
+  const encoding = normalizeEncoding(raw.compact ?? raw.blockEncoding ?? raw.blocks ?? raw.encoding ?? v1Encoding);
   return {
     data: resolve(base, text(raw.data ?? 'var/controller', 'data directory', 512)),
     fixtures: resolve(base, text(raw.fixtures ?? 'var/fixtures', 'fixtures directory', 512)),
     port: integer(raw.port ?? 8680, 'port', 0, 65535),
     reconcile: raw.reconcile === undefined ? true : raw.reconcile,
+    encoding,
   };
 }
 
@@ -89,7 +95,7 @@ function out(input: unknown): void {
 }
 
 async function serve(settings: Config): Promise<void> {
-  const controller = await Controller.open(settings.data, settings.fixtures);
+  const controller = await Controller.open(settings.data, settings.fixtures, { encoding: settings.encoding });
   try {
     if (settings.reconcile) {
       await controller.reconcileRun().catch((error: unknown) => {

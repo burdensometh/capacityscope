@@ -66,4 +66,16 @@ Export uses committed frame boundaries and validates the destination copy. Use a
 
 A partial final frame can be truncated by the next exclusive writer. Complete bad records and missing/corrupt sealed blocks are rejected. After a controller crash, run `recover-writer` offline in the original host and PID namespace, then start the controller or invoke reconcile. Fixture receipts should survive a controller-only crash. If the fixture generation also changed, the old effect stays blocked until its original restoration evidence is available.
 
+### Optional compact trace blocks
+
+Long stages can store their sample rows in a compact, dictionary-based encoding instead of the default `gzip-ndjson-v1` format. Repeated service names, instance generations, edges, entries and call paths are written once into a content-addressed dictionary file; rows and visits then carry small integer references. The seal records both the row block and its decode material, so the same history can read v1 and compact blocks side by side. Reading expands every attempt and visit back to the original logical form, which means sample pagination, evidence summaries, calibration and recovery proofs are computed from the same decoded values. Existing v1 block files and their byte digests remain valid and are still checked byte for byte.
+
+Opt in through the controller configuration or programmatic options:
+
+```json
+{ "data": "var/controller", "encoding": "compact" }
+```
+
+`encoding` accepts `v1`, `v2`, `compact` or the full `gzip-ndjson-v2` name; `compact: true` and `blockEncoding` are also accepted. The HTTP load recipe may set `"encoding": "compact"` for individual workloads. A compact block is published only after both its row file and dictionary are durable; if a process exits in between, readers still see the prior readable prefix and reconcile re-runs the unsealed stage so the publication completes. `GET /v1/archive-coverage` reports the dictionary files alongside blocks.
+
 `Clock` and `Boundary` are injectable for testing. Native tests use real loopback HTTP, worker rotation, and isolated controller process exits after an intent, after a real effect and before proof publication. The source is organized into `topology/`, `capacity/`, `fixture/`, `load/`, `drill/`, `evidence/` and `store/`. Entry points are `src/cli.ts` and `src/api.ts`.

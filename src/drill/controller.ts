@@ -12,6 +12,7 @@ import type { LoadPlan } from '../load/model.js';
 import { latestEvidence, runView, stageOf } from '../store/projection.js';
 import type { Drill, Run } from '../store/projection.js';
 import { Repository } from '../store/repository.js';
+import type { RepositoryOptions } from '../store/repository.js';
 import type { Topology } from '../topology/graph.js';
 import type { EstimateInput, GraphRevision } from '../topology/model.js';
 import type { DrillPlan } from './model.js';
@@ -43,11 +44,11 @@ export class Controller {
   static async open(
     root: string,
     fixtures: string,
-    options: {clock?: Clock; boundary?: Boundary} = {},
+    options: {clock?: Clock; boundary?: Boundary} & RepositoryOptions = {},
   ): Promise<Controller> {
     const clock = options.clock ?? systemClock;
     const boundary = options.boundary ?? noFaults;
-    return new Controller(root, fixtures, await Repository.open(root, clock, boundary), clock, boundary);
+    return new Controller(root, fixtures, await Repository.open(root, clock, boundary, options), clock, boundary);
   }
 
   graph(id: string, revision?: number): Topology {
