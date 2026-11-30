@@ -10,6 +10,7 @@ import type { LoadPlan, StagePlan } from '../load/model.js';
 import { validatePhase } from '../drill/model.js';
 import { verifyInitialPair, verifyObservationSet } from '../drill/planning.js';
 import type { DrillPhase, DrillPlan } from '../drill/model.js';
+import type { ReconcileCounts } from '../drill/actuator.js';
 import { absent, canonical, ensure } from '../inputs.js';
 import { GraphRegistry } from '../topology/graph.js';
 import type { Topology } from '../topology/graph.js';
@@ -48,6 +49,7 @@ export interface Drill extends RunState {
   actions: Map<string, ActionHistory>;
   readback: WorkerState[];
   readbackSeq: number | null;
+  readbackCounts: ReconcileCounts | null;
   aborted: boolean;
   proof: RecoveryProof | null;
 }
@@ -128,6 +130,7 @@ export class Projection {
         const run: Drill = {
           id: event.plan.id, kind: 'drill', plan: event.plan, graphHash: event.graphHash,
           phase: 'planned', detail: null, actions: new Map(), readback: [], readbackSeq: null,
+          readbackCounts: null,
           aborted: false, proof: null, envelope: event.envelope, degraded: event.degraded, stages: [],
         };
         verifyInitialPair(this.topology(run), run.plan, event.envelope, event.degraded);
@@ -164,8 +167,31 @@ export class Projection {
           ensure(state, 'read-back missing action instance');
           confirmReadback(action, state);
         }
+        if (event.counts) {
+          ensure(event.counts.actions === run.actions.size &&
+            event.counts.queried === run.actions.size &&
+            event.counts.confirmed === run.actions.size &&
+            event.counts.unconfirmed === 0 &&
+            event.counts.blocked.length === 0 &&
+            event.counts.managers > 0,
+          'read-back reconciliation counts do not match the confirmed actions');
+        }
         run.readback = event.states;
         run.readbackSeq = frame.seq;
+        run.readbackCounts = event.counts ?? null;
+        break;
+      }
+      case 'drill.reconcile': {
+        const run = this.drill(event.run);
+        ensure(run.phase === 'restoring', 'partial reconciliation occurred outside restoration');
+        ensure(event.counts.actions === run.actions.size &&
+          event.counts.queried === run.actions.size &&
+          event.counts.confirmed + event.counts.unconfirmed === run.actions.size &&
+          event.counts.unconfirmed > 0 &&
+          event.counts.blocked.length === event.counts.unconfirmed &&
+          event.counts.managers > 0,
+        'partial reconciliation counts do not match the pending actions');
+        run.readbackCounts = event.counts;
         break;
       }
       case 'stage.started':

@@ -37,6 +37,7 @@ function summary(row: Frame): FrameSummary {
       return withRefs(event.run, null, event.phase, null);
     case 'drill.abort':
     case 'drill.readback':
+    case 'drill.reconcile':
       return withRefs(event.run, null, null, null);
     case 'drill.intent':
       return withRefs(event.intent.run, null, event.intent.operation, event.intent.id);

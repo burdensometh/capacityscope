@@ -56,6 +56,7 @@ export function actionTimeline(run: Drill) {
     uncertain: Array.from(run.actions.values()).filter(row => row.applied === null).map(row => row.intent.id),
     actions: Array.from(run.actions.values()),
     readback: run.readback,
+    reconcile: run.readbackCounts,
   };
 }
 

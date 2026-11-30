@@ -75,6 +75,18 @@ export class WorkerLedger {
     return receipt?.intent.instance === instance ? receipt : null;
   }
 
+  evidenceBatch(queries: {id: string; instance: string}[]): {id: string; instance: string; receipt: OwnedReceipt | null}[] {
+    const seen = new Set<string>();
+    return queries.map(query => {
+      const key = query.instance + ':' + query.id;
+      if (!seen.has(key)) {
+        this.state(query.instance);
+        seen.add(key);
+      }
+      return { id: query.id, instance: query.instance, receipt: this.evidence(query.id, query.instance) };
+    });
+  }
+
   apply(intent: ActionIntent): Promise<ActionReceipt> {
     return this.serial.run(async () => {
       const known = this.receipts.get(intent.id);
@@ -106,14 +118,14 @@ export class WorkerLedger {
     });
   }
 
-  revert(id: string, instance: string, generation: string): Promise<ActionReceipt> {
+  revert(id: string, instance: string, generation: string): Promise<{ receipt: ActionReceipt; state: WorkerState }> {
     return this.serial.run(async () => {
       const known = this.evidence(id, instance);
       if (!known || known.intent.generation !== generation) {
         absent('fixture action receipt does not exist in this generation');
       }
       if (known.reverted) {
-        return known.reverted;
+        return { receipt: known.reverted, state: this.state(instance) };
       }
       const worker = this.state(instance);
       if (worker.generation !== generation || worker.action !== id || worker.rate !== known.applied.after) {
@@ -127,12 +139,13 @@ export class WorkerLedger {
         ordinal: this.ordinal + 1,
         at: Date.now(),
       };
+      const restored = { ...worker, action: null, rate: known.applied.before };
       await this.commit(
-        { ...worker, action: null, rate: known.applied.before },
+        restored,
         { ...known, reverted },
         reverted.ordinal,
       );
-      return reverted;
+      return { receipt: reverted, state: restored };
     });
   }
 

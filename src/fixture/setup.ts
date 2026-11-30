@@ -4,7 +4,7 @@ import { mkdir, open, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { localRpc } from '../http-io.js';
-import { absent, conflict, ensure, fingerprint, order } from '../inputs.js';
+import { absent, conflict, ensure, fingerprint, message, order } from '../inputs.js';
 import type { Topology } from '../topology/graph.js';
 import { graphRevision } from '../topology/model.js';
 import type { GraphRevision } from '../topology/model.js';
@@ -47,6 +47,45 @@ interface Owned {
   intent: ActionIntent;
   applied: ActionReceipt;
   reverted: ActionReceipt | null;
+}
+
+export interface ActionObservation {
+  id: string;
+  instance: string;
+  state: WorkerState;
+  receipt: Owned | null;
+}
+
+export interface ActionQuery {
+  id: string;
+  instance: string;
+}
+
+export interface ReadbackExchange {
+  domain: string;
+  observations: ActionObservation[];
+  unavailable: string[];
+  error: string | null;
+}
+
+export interface ReadbackIpcCounters {
+  readbackRequests: number;
+  instancesQueried: number;
+  totalRequests: number;
+}
+
+const ipcTelemetry = { readbackRequests: 0, instancesQueried: 0, totalRequests: 0 };
+
+export function readbackIpcCounters(): ReadbackIpcCounters {
+  return { ...ipcTelemetry };
+}
+
+export function resetReadbackIpcCounters(): ReadbackIpcCounters {
+  const snapshot = { ...ipcTelemetry };
+  ipcTelemetry.readbackRequests = 0;
+  ipcTelemetry.instancesQueried = 0;
+  ipcTelemetry.totalRequests = 0;
+  return snapshot;
 }
 
 export function bundlePath(base: string, name: string): string {
@@ -211,10 +250,44 @@ export class FixtureFleet {
   }
 
   async readBack(intent: ActionIntent): Promise<Owned | null> {
+    ipcTelemetry.readbackRequests += 1;
+    ipcTelemetry.instancesQueried += 1;
     return this.rpc(this.manager(intent.instance), '/actions/' + intent.instance + '/' + intent.id);
   }
 
-  async revert(intent: ActionIntent): Promise<ActionReceipt> {
+  async readBackBatch(queries: ActionQuery[]): Promise<ReadbackExchange[]> {
+    const byManager = new Map<Manager, ActionQuery[]>();
+    for (const query of queries) {
+      const manager = this.manager(query.instance);
+      const group = byManager.get(manager) ?? [];
+      group.push(query);
+      byManager.set(manager, group);
+    }
+    const settled = await Promise.allSettled(Array.from(byManager.entries()).map(async ([manager, group]) => {
+      ipcTelemetry.readbackRequests += 1;
+      ipcTelemetry.instancesQueried += group.length;
+      const body = await this.rpc<{rows: ActionObservation[]}>(manager, '/actions/query', { actions: group });
+      ensure(body.rows.length === group.length, 'fixture returned a partial action read-back');
+      return { domain: manager.domain, group, observations: body.rows };
+    }));
+    const exchanges: ReadbackExchange[] = [];
+    settled.forEach((outcome, index) => {
+      const [manager, group] = Array.from(byManager.entries())[index]!;
+      if (outcome.status === 'fulfilled') {
+        exchanges.push({ domain: manager.domain, observations: outcome.value.observations, unavailable: [], error: null });
+      } else {
+        exchanges.push({
+          domain: manager.domain,
+          observations: [],
+          unavailable: group.map(query => query.instance),
+          error: message(outcome.reason),
+        });
+      }
+    });
+    return exchanges.sort((a, b) => order(a.domain, b.domain));
+  }
+
+  async revert(intent: ActionIntent): Promise<{ receipt: ActionReceipt; state: WorkerState }> {
     return this.rpc(this.manager(intent.instance), '/revert', {
       instance: intent.instance, generation: intent.generation, id: intent.id,
     });
@@ -233,6 +306,7 @@ export class FixtureFleet {
   }
 
   private rpc<T>(manager: Manager, path: string, payload?: unknown): Promise<T> {
+    ipcTelemetry.totalRequests += 1;
     return localRpc(controlPath(this.root, manager.domain), path, this.record.token, payload);
   }
 }

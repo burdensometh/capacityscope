@@ -4,7 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import { Topology } from '../topology/graph.js';
 import type { Instance } from '../topology/model.js';
 import { close, json, listener, onLoopback, onSocket, requestBody } from '../http-io.js';
-import { absent, ensure, fields, identifier, InputError, object } from '../inputs.js';
+import { absent, ensure, fields, identifier, InputError, list, object } from '../inputs.js';
 import { WorkerLedger } from './workers.js';
 import { FixtureCounters } from './counters.js';
 import { bundlePath, controlPath, loadFleet, readSpec } from './setup.js';
@@ -128,12 +128,16 @@ async function worker(specPath: string): Promise<void> {
         return;
       }
     }
-    if (request.method !== 'POST' || path.length !== 1) {
+    if (request.method !== 'POST' || path.length > 2 || (path.length === 2 && !(resource === 'actions' && path[1] === 'query'))) {
       absent('unknown fixture control entry');
     }
     const body = await requestBody(request, 16_384);
     switch (resource) {
       case 'actions':
+        if (path[1] === 'query') {
+          json(response, batchEvidence(body, ledger));
+          return;
+        }
         json(response, await ledger.apply(parseAction(body)));
         return;
       case 'revert': {
@@ -193,6 +197,25 @@ function localVisit(instance: Instance, generation: string, path: string[]): Vis
   return {
     service: instance.service, instance: instance.id, generation, path, edge: null,
     fallback: false, units: 0, outcome: 'ok',
+  };
+}
+
+function batchEvidence(body: unknown, ledger: WorkerLedger) {
+  const input = object(body, 'action query');
+  fields(input, ['actions']);
+  const queries = list(input.actions, 'action query', 96, 1).map(row => {
+    const data = object(row, 'queried action');
+    fields(data, ['id', 'instance']);
+    return { id: identifier(data.id, 'action'), instance: identifier(data.instance, 'instance') };
+  });
+  const rows = ledger.evidenceBatch(queries);
+  return {
+    rows: rows.map(row => ({
+      id: row.id,
+      instance: row.instance,
+      state: ledger.state(row.instance),
+      receipt: row.receipt,
+    })),
   };
 }
 

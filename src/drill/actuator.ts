@@ -1,7 +1,7 @@
 import type { Boundary, Clock } from '../clock.js';
 import { parseAction } from '../fixture/protocol.js';
 import type { ActionIntent, ActionReceipt, WorkerState } from '../fixture/protocol.js';
-import type { FixtureFleet } from '../fixture/setup.js';
+import type { ActionObservation, FixtureFleet } from '../fixture/setup.js';
 import { confirmReadback, verifyReceipt } from '../evidence/recovery.js';
 import { ensure, fingerprint, message, order } from '../inputs.js';
 import type { Drill } from '../store/projection.js';
@@ -33,6 +33,16 @@ export function capacityViews(states: WorkerState[]) {
   return states.map(row => ({ instance: row.instance, rate: row.rate, generation: row.generation }));
 }
 
+export interface ReconcileCounts {
+  actions: number;
+  queried: number;
+  managers: number;
+  confirmed: number;
+  restored: number;
+  unconfirmed: number;
+  blocked: string[];
+}
+
 export class Actuator {
   constructor(
     private readonly repository: Repository,
@@ -62,40 +72,88 @@ export class Actuator {
     }
   }
 
-  async restore(run: Drill): Promise<WorkerState[]> {
-    const orderOfApplication = Array.from(run.actions.values()).reverse();
-    const states: WorkerState[] = [];
-    const errors: string[] = [];
-    for (const action of orderOfApplication) {
-      try {
-        states.push(await this.restoreAction(action));
-      } catch (error) {
-        errors.push(action.intent.instance + ' ' + message(error));
+  async restore(run: Drill): Promise<{ states: WorkerState[]; counts: ReconcileCounts; errors: string[] }> {
+    const actions = Array.from(run.actions.values());
+    const exchanges = await this.fleet.readBackBatch(
+      actions.map(action => ({ id: action.intent.id, instance: action.intent.instance })),
+    );
+    const observations = new Map<string, ActionObservation>();
+    const unavailable = new Map<string, string>();
+    for (const exchange of exchanges) {
+      for (const observation of exchange.observations) {
+        observations.set(observation.instance, observation);
+      }
+      if (exchange.error) {
+        for (const instance of exchange.unavailable) {
+          unavailable.set(instance, exchange.error);
+        }
       }
     }
-    ensure(errors.length === 0, 'restoration remains unverified for ' + errors.join(', '));
-    return states.sort((a, b) => order(a.instance, b.instance));
+    const counts: ReconcileCounts = {
+      actions: actions.length,
+      queried: actions.length,
+      managers: exchanges.length,
+      confirmed: 0,
+      restored: 0,
+      unconfirmed: 0,
+      blocked: [],
+    };
+    const errors: string[] = [];
+    const states: WorkerState[] = [];
+    for (const action of actions) {
+      const instance = action.intent.instance;
+      try {
+        const outage = unavailable.get(instance);
+        if (outage) {
+          throw new Error('fixture read-back unavailable: ' + outage);
+        }
+        const observation = observations.get(instance);
+        ensure(observation, 'fixture manager returned no observation for ' + instance);
+        const state = await this.restoreAction(action, observation);
+        states.push(state);
+        counts.confirmed += 1;
+        if (action.reverted !== null) {
+          counts.restored += 1;
+        }
+      } catch (error) {
+        counts.unconfirmed += 1;
+        counts.blocked.push(instance);
+        errors.push(instance + ' ' + message(error));
+      }
+    }
+    counts.blocked.sort(order);
+    return { states: states.sort((a, b) => order(a.instance, b.instance)), counts, errors };
   }
 
-  private async restoreAction(action: ActionHistory): Promise<WorkerState> {
+  private async restoreAction(action: ActionHistory, observation: ActionObservation): Promise<WorkerState> {
     const { intent } = action;
-    const known = await this.fleet.readBack(intent);
+    const known = observation.receipt;
+    let state = observation.state;
     if (known !== null) {
+      ensure(known.intent.instance === intent.instance,
+        'fixture receipt belongs to a different instance');
       ensure(fingerprint('intent', intent) === fingerprint('intent', known.intent),
         'fixture receipt belongs to different intent content');
       this.checkObserved(action.applied, known.applied);
       if (action.applied === null) {
         await this.repository.append({ kind: 'drill.receipt', receipt: known.applied });
       }
-      const reverted = known.reverted ?? await this.fleet.revert(intent);
-      this.checkObserved(action.reverted, reverted);
-      if (action.reverted === null) {
-        await this.repository.append({ kind: 'drill.receipt', receipt: reverted });
+      if (known.reverted) {
+        this.checkObserved(action.reverted, known.reverted);
+        if (action.reverted === null) {
+          await this.repository.append({ kind: 'drill.receipt', receipt: known.reverted });
+        }
+      } else {
+        const result = await this.fleet.revert(intent);
+        this.checkObserved(action.reverted, result.receipt);
+        if (action.reverted === null) {
+          await this.repository.append({ kind: 'drill.receipt', receipt: result.receipt });
+        }
+        state = result.state;
       }
     } else {
       ensure(action.applied === null, 'fixture lost a previously issued receipt');
     }
-    const state = await this.fleet.state(intent.instance);
     confirmReadback(action, state);
     return state;
   }

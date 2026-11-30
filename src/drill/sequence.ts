@@ -137,15 +137,13 @@ export class RunSequence {
         if (run.phase !== 'restoring') {
           await this.phase(run, 'restoring', cause ?? (this.actuator.expired(run) ? 'action deadline elapsed' : null));
         }
-        const states = await this.actuator.restore(run);
-        await this.repository.append({ kind: 'drill.readback', run: run.id, states });
-        await this.phase(run, 'verifying');
-      } else {
-        for (const state of run.readback) {
-          const current = await this.fleet.state(state.instance);
-          ensure(current.generation === state.generation && current.rate === state.rate && current.action === null,
-            'fixture changed after readback');
+        const { states, counts, errors } = await this.actuator.restore(run);
+        if (errors.length > 0) {
+          await this.repository.append({ kind: 'drill.reconcile', run: run.id, counts });
+          throw new Error('restoration remains unverified for ' + errors.join(', '));
         }
+        await this.repository.append({ kind: 'drill.readback', run: run.id, states, counts });
+        await this.phase(run, 'verifying');
       }
       const ready = new AbortController().signal;
       const probe = await this.stage(run, 'probe', compactProbe(run.plan.recipe), ready);
